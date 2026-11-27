@@ -1,0 +1,12 @@
+{
+  "name": "fastterm-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A warm, always-ready terminal MCP server for Claude Code and Codex on Windows",
+  "scripts": {
+    "status": "bun setup/configure.ts status",
+    "test": "bun term/test_client.ts && bun term/test_search.ts",
+    "fb:list": "bun fastboot/fbctl.ts list",
+    "fb:warm": "bun fastboot/fbctl.ts warm"
+  }
+}

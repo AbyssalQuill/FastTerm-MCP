@@ -1,0 +1,4 @@
+fastboot/cache/
+node_modules/
+install-state.json
+*.zip

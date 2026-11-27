@@ -1,0 +1,179 @@
+<!doctype html>
+<!--
+  Source of the README cover. Render (Windows, Edge headless), from the repo root:
+    msedge --headless=new --hide-scrollbars --force-device-scale-factor=2 --window-size=1280,427 ^
+      --screenshot=assets\cover-light.png "file:///%CD%/assets/cover.html"
+    msedge ... --screenshot=assets\cover-dark.png "file:///%CD%/assets/cover.html?dark"
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<title>FastTerm MCP cover</title>
+<style>
+  :root {
+    /* champagne gold: bright core -> warm edge */
+    --g-hi: #fff9d6;
+    --g-core: #fbe7a6;
+    --g-mid: #ead093;
+    --g-deep: #c9a04f;
+    --g-halo: rgba(250, 226, 160, .55);
+
+    --bg: #ffffff;
+    --dot: #ece6d6;
+    --glow: rgba(240, 208, 130, .32);
+    --ink: #15161a;
+    --muted: #63666e;
+    --faint: #9a9da5;
+    --title-gold: linear-gradient(180deg, #f8e2a2 0%, #ebca7b 45%, #d2a44f 100%);
+    --title-glow: rgba(236, 200, 120, .22);
+    --num-gold: #cfa453;
+    --pill-bg: #fbf3dc;
+    --pill-ink: #9b7834;
+    --rule: #ece8dd;
+    --streak: rgba(226, 189, 108, .85);
+    --term-edge: #24262d;
+    --term-shadow: 0 40px 70px -28px rgba(40, 30, 10, .45), 0 12px 24px -12px rgba(40, 30, 10, .25);
+  }
+  :root.dark {
+    --bg: #030303;
+    --dot: #1b1b1d;
+    --glow: rgba(250, 226, 160, .20);
+    --ink: #f6f2e8;
+    --muted: #a8a59c;
+    --faint: #6f6d67;
+    --title-gold: linear-gradient(180deg, #fff9d6 0%, #fbe7a6 40%, #ead093 72%, #d9b873 100%);
+    --title-glow: rgba(250, 226, 160, .40);
+    --num-gold: #fbe7a6;
+    --pill-bg: rgba(250, 230, 166, .10);
+    --pill-ink: #fbe7a6;
+    --rule: #1f1f22;
+    --streak: rgba(251, 231, 166, .85);
+    --term-edge: #2c2b28;
+    --term-shadow: 0 0 0 1px rgba(250, 230, 166, .10), 0 40px 80px -30px rgba(0, 0, 0, .9), 0 0 100px -24px rgba(250, 226, 160, .30);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1280px; height: 427px; overflow: hidden; background: var(--bg); }
+  body {
+    position: relative;
+    font-family: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  .dots {
+    position: absolute; inset: 0;
+    background-image: radial-gradient(var(--dot) 1.2px, transparent 1.4px);
+    background-size: 22px 22px;
+    -webkit-mask-image: radial-gradient(ellipse 70% 120% at 78% 50%, #000 20%, transparent 75%);
+  }
+  .glow {
+    position: absolute; left: 700px; top: 40px; width: 560px; height: 360px;
+    background: radial-gradient(ellipse at 50% 50%, var(--glow), transparent 68%);
+    filter: blur(10px);
+  }
+  /* glowing champagne node, like a lit neuron */
+  .node {
+    border-radius: 50%;
+    background: radial-gradient(circle at 50% 45%, var(--g-hi) 0%, var(--g-core) 38%, var(--g-mid) 78%, var(--g-deep) 100%);
+    box-shadow: 0 0 0 1px rgba(255, 249, 214, .55) inset, 0 0 10px var(--g-halo), 0 0 22px rgba(250, 226, 160, .25);
+  }
+
+  /* left column */
+  .copy { position: absolute; left: 76px; top: 72px; width: 600px; }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 10px;
+    padding: 6px 14px 6px 12px; border-radius: 999px;
+    background: var(--pill-bg); color: var(--pill-ink);
+    font: 600 12px/1 "Cascadia Code", "Cascadia Mono", monospace; letter-spacing: .16em;
+  }
+  .eyebrow .node { width: 8px; height: 8px; }
+  :root:not(.dark) .eyebrow .node { box-shadow: 0 0 0 1px #dcb86a, 0 0 8px rgba(236, 200, 120, .6); }
+  h1 {
+    margin-top: 22px;
+    font-size: 86px; line-height: .95; font-weight: 700; letter-spacing: -.035em;
+  }
+  h1 span {
+    position: relative; isolation: isolate; display: inline-block;
+    font-weight: 600;
+    background: var(--title-gold);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  /* soft glow: a blurred copy of the word behind it (filters on clipped text glow as a box) */
+  h1 span::before {
+    content: "MCP"; position: absolute; inset: 0; z-index: -1;
+    color: var(--title-glow); filter: blur(7px);
+  }
+  .sub { margin-top: 16px; font-size: 22px; line-height: 1.35; color: var(--muted); font-weight: 400; letter-spacing: -.005em; }
+
+  .stats { display: flex; gap: 34px; margin-top: 34px; padding-top: 22px; border-top: 1px solid var(--rule); width: 540px; }
+  .stat b { display: block; font-size: 27px; font-weight: 650; letter-spacing: -.02em; line-height: 1; }
+  .stat b em { font-style: normal; color: var(--num-gold); }
+  :root.dark .stat b em { text-shadow: 0 0 14px rgba(250, 226, 160, .45); }
+  .stat small { display: block; margin-top: 8px; font: 500 12px/1.3 "Cascadia Code", monospace; color: var(--faint); letter-spacing: .02em; }
+  .stat small s { text-decoration-thickness: 1px; }
+
+  /* motion streaks */
+  .streak { position: absolute; height: 2px; border-radius: 2px; background: linear-gradient(90deg, transparent, var(--streak)); }
+
+  /* terminal (dark in both themes) */
+  .term {
+    position: absolute; left: 726px; top: 50%; transform: translateY(-50%); width: 480px;
+    border-radius: 16px; background: #141416; border: 1px solid var(--term-edge);
+    box-shadow: var(--term-shadow); overflow: hidden;
+  }
+  .bar { height: 40px; display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid #232326; position: relative; }
+  .bar i { width: 11px; height: 11px; border-radius: 50%; background: #343338; margin-right: 8px; }
+  .bar i.node { background: radial-gradient(circle at 50% 45%, #fff9d6 0%, #fbe7a6 40%, #ead093 80%, #c9a04f 100%); }
+  .bar span { position: absolute; left: 0; right: 0; text-align: center; font: 500 12px/1 "Cascadia Code", monospace; color: #6f6d67; letter-spacing: .04em; }
+  .body { padding: 18px 22px 20px; font: 400 14.5px/1.72 "Cascadia Code", "Cascadia Mono", monospace; color: #eeeae0; }
+  .row { display: flex; align-items: center; }
+  .row .p { color: #fbe7a6; margin-right: 10px; text-shadow: 0 0 10px rgba(250, 226, 160, .55); }
+  .row .cmd { flex: 1; white-space: nowrap; }
+  .row .t {
+    font-size: 12px; line-height: 1; padding: 5px 9px; border-radius: 6px;
+    color: #fbe7a6; background: rgba(250, 230, 166, .10); letter-spacing: .02em;
+    box-shadow: 0 0 0 1px rgba(250, 230, 166, .14) inset;
+  }
+  .row .t u { text-decoration: none; color: #85827a; margin-right: 6px; }
+  .out { color: #7d7b75; padding-left: 22px; margin-bottom: 6px; }
+  .cursor {
+    display: inline-block; width: 9px; height: 18px; vertical-align: -3px; border-radius: 1px;
+    background: linear-gradient(180deg, #fff9d6, #fbe7a6 45%, #ead093);
+    box-shadow: 0 0 10px rgba(250, 226, 160, .75), 0 0 24px rgba(250, 226, 160, .35);
+  }
+</style>
+</head>
+<body>
+  <div class="dots"></div>
+  <div class="glow"></div>
+
+  <div class="copy">
+    <div class="eyebrow"><i class="node"></i>MCP SERVER · WINDOWS</div>
+    <h1>FastTerm <span>MCP</span></h1>
+    <p class="sub">Warm terminals for Claude Code &amp; Codex.</p>
+    <div class="stats">
+      <div class="stat"><b><em>4</em> ms</b><small>bash · <s>262 ms</s></small></div>
+      <div class="stat"><b><em>18</em> ms</b><small>pwsh · <s>1,378 ms</s></small></div>
+      <div class="stat"><b><em>4.6</em> s</b><small>MCP start · <s>28.6 s</s></small></div>
+    </div>
+  </div>
+
+  <div class="streak" style="left:652px; top:176px; width:58px; opacity:.5"></div>
+  <div class="streak" style="left:636px; top:196px; width:74px"></div>
+  <div class="streak" style="left:666px; top:216px; width:44px; opacity:.35"></div>
+
+  <div class="term">
+    <div class="bar"><i class="node"></i><i></i><i></i><span>fastterm · warm shell</span></div>
+    <div class="body">
+      <div class="row"><span class="p">❯</span><span class="cmd">git status --short</span><span class="t"><u>bash</u>4 ms</span></div>
+      <div class="out">M  README.md</div>
+      <div class="row"><span class="p">❯</span><span class="cmd">Get-ChildItem -Name</span><span class="t"><u>pwsh</u>18 ms</span></div>
+      <div class="out">assets  fastboot  setup  term</div>
+      <div class="row"><span class="p">❯</span><span class="cmd">grep "TODO" · 3 queries</span><span class="t"><u>rg</u>0.17 s</span></div>
+      <div class="out">3 searches · 1 call</div>
+      <div class="row"><span class="p">❯</span><span class="cursor"></span></div>
+    </div>
+  </div>
+
+  <script>if (location.search.includes("dark")) document.documentElement.classList.add("dark");</script>
+</body>
+</html>

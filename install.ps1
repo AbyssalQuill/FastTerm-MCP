@@ -3,7 +3,7 @@
   Install FastTerm MCP (term MCP server + fastboot) for Claude Code, and optionally Codex, on Windows.
 
 .DESCRIPTION
-  Checks dependencies (optionally installs them with winget), copies FastTerm MCP to -InstallDir,
+  Checks dependencies (optionally installs them with winget), builds the Rust server, copies FastTerm MCP to -InstallDir,
   registers the "fastterm" MCP server for all Claude Code sessions, adds two env settings and a
   CLAUDE.md block, keeps RTK from rewriting grep, and can wrap slow MCP servers with fastboot.
   With -Codex it also registers term in Codex and adds an AGENTS.md block.
@@ -44,9 +44,10 @@ if (-not $IsWindows -and $PSVersionTable.PSEdition -eq "Core" -and $null -ne $Is
 
 # 1. dependencies
 $deps = @(
-  @{ Name = "bun";  Id = "Oven-sh.Bun";              Required = $true;  Why = "runs the MCP servers" },
+  @{ Name = "bun";  Id = "Oven-sh.Bun";              Required = $true;  Why = "runs setup and the optional fastboot proxy" },
+  @{ Name = "cargo"; Id = "Rustlang.Rustup";         Required = $true;  Why = "builds the FastTerm Rust server" },
   @{ Name = "git";  Id = "Git.Git";                  Required = $true;  Why = "provides Git Bash" },
-  @{ Name = "rg";   Id = "BurntSushi.ripgrep.MSVC";  Required = $true;  Why = "grep / glob / tree" },
+  @{ Name = "rg";   Id = "BurntSushi.ripgrep.MSVC";  Required = $false; Why = "system ripgrep for Claude Code's built-in search" },
   @{ Name = "pwsh"; Id = "Microsoft.PowerShell";     Required = $false; Why = "PowerShell 7 shell (falls back to Windows PowerShell)" },
   @{ Name = "rtk";  Id = "rtk-ai.rtk";               Required = $false; Why = "condenses command output (saves tokens)" }
 )
@@ -70,17 +71,30 @@ if ($missing.Count) {
   exit 1
 }
 
-# 2. copy files to a stable location
+# 2. build and copy files to a stable location
+$manifest = Join-Path $src "term\Cargo.toml"
+$target = Join-Path $src "term\target"
+& cargo build --release --locked --manifest-path $manifest --target-dir $target
+if ($LASTEXITCODE -ne 0) { throw "FastTerm Rust build failed (cargo exit $LASTEXITCODE)." }
+$exe = Join-Path $target "release\fastterm-rust.exe"
+$hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.Substring(0, 16).ToLowerInvariant()
+$exeName = "fastterm-rust-$hash.exe"
 $dst = [IO.Path]::GetFullPath($InstallDir)
 if ([IO.Path]::GetFullPath($src).TrimEnd('\') -ne $dst.TrimEnd('\')) {
   New-Item -ItemType Directory -Force -Path $dst | Out-Null
-  robocopy $src $dst /E /XD cache node_modules .git /XF install-state.json /NFL /NDL /NJH /NJS /NP | Out-Null
+  robocopy $src $dst /E /XD cache node_modules .git target __pycache__ (Join-Path $src "term\bin") /XF install-state.json /NFL /NDL /NJH /NJS /NP | Out-Null
   if ($LASTEXITCODE -ge 8) { throw "copy to $dst failed (robocopy exit $LASTEXITCODE)" }
   Write-Host "  files copied to $dst"
 }
+$exeDir = Join-Path $dst "term\bin"
+New-Item -ItemType Directory -Force -Path $exeDir | Out-Null
+$installedExe = Join-Path $exeDir $exeName
+if (-not (Test-Path -LiteralPath $installedExe)) {
+  Copy-Item -LiteralPath $exe -Destination $installedExe
+}
 
 # 3. configure Claude Code (and optionally fastboot)
-$cfgArgs = @("install")
+$cfgArgs = @("install", "--term-exe", $exeName)
 if ($Fastboot.Count) { $cfgArgs += @("--fastboot", ($Fastboot -join ",")) }
 if ($Codex) { $cfgArgs += "--codex" }
 if ($NoClaudeMd) { $cfgArgs += "--no-claude-md" }

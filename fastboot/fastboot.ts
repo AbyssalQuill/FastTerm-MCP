@@ -90,6 +90,12 @@ function onClient(m: any) {
     else clientInitId = m.id;
     return;
   }
+  // Newer clients probe with server/discover before initialize. Queued, it would stall the connection
+  // until the backend boots, and its late answer makes the client drop the connection: decline it now
+  // so the client falls back to initialize, which is answered from cache.
+  if (m.method === "server/discover" && clientInit === null) {
+    return toClient({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "Method not found: server/discover" } });
+  }
   if (m.method === "notifications/initialized") { clientInitializedSeen = true; return; } // we send our own to the backend
   if (m.method === "ping" && !ready) return toClient({ jsonrpc: "2.0", id: m.id, result: {} });
   if (m.method === "tools/list" && !ready && cache?.tools?.length) { servedFromCache = true; return toClient({ jsonrpc: "2.0", id: m.id, result: { tools: cache.tools } }); }

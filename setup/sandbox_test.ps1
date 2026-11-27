@@ -33,8 +33,10 @@ Write-Host "sandbox: $sb"
 if ($LASTEXITCODE) { throw "install failed" }
 
 $cj = Get-Content (Join-Path $sb ".claude.json") -Raw | ConvertFrom-Json
+$termExe = $cj.mcpServers.fastterm.command -replace '\\', '/'
+$termDir = ($inst -replace '\\', '/') + "/term/bin"
 $checks = [ordered]@{
-  "fastterm registered"      = ($cj.mcpServers.fastterm.args[0] -replace '\\', '/') -eq (($inst -replace '\\', '/') + "/term/server.ts")
+  "fastterm registered"  = ($termExe -like "$termDir/fastterm-rust-*.exe") -and (Test-Path -LiteralPath $termExe) -and ($cj.mcpServers.fastterm.args.Count -eq 0)
   "state file written"   = Test-Path (Join-Path $inst "install-state.json")
   "CLAUDE.md block"      = (Get-Content (Join-Path $sb ".claude\CLAUDE.md") -Raw) -match "fastterm:start"
   "settings env"         = ((Get-Content (Join-Path $sb ".claude\settings.json") -Raw | ConvertFrom-Json).env.MCP_SERVER_CONNECTION_BATCH_SIZE) -eq "16"
@@ -42,13 +44,20 @@ $checks = [ordered]@{
 foreach ($n in $Fastboot) { $checks["fastboot wraps $n"] = ($cj.mcpServers.$n.args[0] -replace '\\', '/') -like "*/fastboot/fastboot.ts" }
 if ($CodexToml) {
   $toml = Get-Content (Join-Path $sb ".codex\config.toml") -Raw
-  $checks["codex fastterm"] = $toml -match '(?m)^\[mcp_servers.fastterm]' -and $toml.Contains((($inst -replace '\\', '/') + "/term/server.ts"))
+  $checks["codex fastterm"] = $toml -match '(?m)^\[mcp_servers.fastterm]' -and $toml.Contains($termExe)
   $checks["codex AGENTS.md block"] = (Get-Content (Join-Path $sb ".codex\AGENTS.md") -Raw) -match "start -->"
 }
 $checks.GetEnumerator() | ForEach-Object { Write-Host ("  {0,-22} {1}" -f $_.Key, $(if ($_.Value) { "ok" } else { "FAIL" })) }
 
-& bun (Join-Path $inst "term\test_client.ts") $root | Select-String "^tools|sequential" | ForEach-Object { "  " + $_ }
+& python (Join-Path $inst "term\verify.py") --exe $termExe
+$checks["Rust MCP verification"] = $LASTEXITCODE -eq 0
 
+$resolvedSandbox = (Resolve-Path -LiteralPath $sb).ProviderPath
+$resolvedInstall = (Resolve-Path -LiteralPath $inst).ProviderPath
+$tempParent = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).ProviderPath.TrimEnd('\')
+if ((Split-Path -Parent $resolvedSandbox) -ne $tempParent -or (Split-Path -Leaf $resolvedSandbox) -notlike "fastterm-sandbox-*" -or $resolvedInstall -ne (Join-Path $resolvedSandbox "install")) {
+  throw "Refusing cleanup outside the generated FastTerm test sandbox."
+}
 & (Join-Path $root "uninstall.ps1") -InstallDir $inst -RemoveFiles
 $same = $true
 foreach ($k in $orig.Keys) {
@@ -60,5 +69,5 @@ foreach ($k in $orig.Keys) {
   if (-not $eq) { $same = $false }
 }
 Remove-Item Env:FASTTERM_HOME, Env:FASTTERM_APPDATA
-if ($same -and -not ($checks.Values -contains $false)) { Remove-Item -Recurse -Force $sb; Write-Host "PASS" -ForegroundColor Green }
+if ($same -and -not ($checks.Values -contains $false)) { Remove-Item -LiteralPath $resolvedSandbox -Recurse -Force; Write-Host "PASS" -ForegroundColor Green }
 else { Write-Host "FAIL (sandbox kept at $sb)" -ForegroundColor Red; exit 1 }

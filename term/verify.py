@@ -1,0 +1,305 @@
+"""Check the five MCP tools and benchmark the release server over local stdio."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+from queue import Queue
+import re
+from shutil import which
+from statistics import median
+from subprocess import PIPE, Popen, TimeoutExpired, check_output
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+from time import perf_counter, sleep
+
+
+class Client:
+    def __init__(self, command, timeout=25, env=None):
+        self.started = perf_counter()
+        self.timeout = timeout
+        self.process = Popen(command, stdin=PIPE, stdout=PIPE, env=env)
+        self.id = 0
+        self.lines = Queue()
+        Thread(target=self.drain, daemon=True).start()
+
+    def drain(self):
+        for line in self.process.stdout:
+            self.lines.put(line)
+        self.lines.put(None)
+
+    def request(self, method, params=None):
+        self.id += 1
+        data = {"jsonrpc": "2.0", "id": self.id, "method": method}
+        if params is not None:
+            data["params"] = params
+        start = perf_counter()
+        self.process.stdin.write(json.dumps(data).encode() + b"\n")
+        self.process.stdin.flush()
+        line = self.lines.get(timeout=self.timeout)
+        elapsed = (perf_counter() - start) * 1000
+        if line is None:
+            raise RuntimeError(f"Server exited: {self.process.args!r}")
+        response = json.loads(line)
+        assert response["id"] == self.id and "error" not in response, response
+        return elapsed, response["result"]
+
+    def initialize(self):
+        _, info = self.request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
+                              "clientInfo": {"name": "fastterm-verification", "version": "1"}})
+        elapsed = (perf_counter() - self.started) * 1000
+        assert info["protocolVersion"] == "2025-11-25", info
+        self.process.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+        self.process.stdin.flush()
+        return elapsed
+
+    def tool(self, name, **args):
+        elapsed, result = self.request("tools/call", {"name": name, "arguments": args})
+        return elapsed, result["content"][0]["text"], result.get("isError", False)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.process.stdin.close()
+        try:
+            self.process.wait(timeout=4)
+        except TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+
+
+def verify(command):
+    with TemporaryDirectory(prefix="fastterm verification '") as temp, Client(command) as client:
+        root = Path(temp)
+        client.initialize()
+        _, data = client.request("tools/list")
+        assert {tool["name"] for tool in data["tools"]} == {"run", "grep", "glob", "tree", "outline"}
+
+        def call(name, expected_error=False, **options):
+            _, body, error = client.tool(name, **options)
+            assert expected_error == error, body
+            return body
+
+        def run(command, shell="bash", error=False, **options):
+            return call("run", error, command=command, shell=shell, raw=True, **options)
+
+        run("export FT_CHECK_TOKEN='a b'; ft_func() { printf '%s' \"$FT_CHECK_TOKEN\"; }", cwd=temp)
+        assert run("ft_func").splitlines()[0] == "a b"
+        assert run("printf '%s\\n' '雨季'\nprintf '%s' \"it's fine\"").splitlines()[:2] == ["雨季", "it's fine"]
+        assert "[exit 7" in run("(exit 7)", error=True)
+        assert "[exit 0" in run("true")
+        assert "unset" in run('test -z "$FT_CHECK_TOKEN" && printf "unset"', restart=True)
+
+        run("$env:FT_CHECK_PS = 'ps state'; function ft_ps { $env:FT_CHECK_PS }", shell="pwsh", cwd=temp)
+        assert run("ft_ps", shell="pwsh").splitlines()[0] == "ps state"
+        assert temp.lower() in run("(Get-Location).Path", shell="pwsh").lower()
+        assert "雨季" in run("Write-Output '雨季'", shell="pwsh")
+        assert "missing-check" in run("throw 'missing-check'", shell="pwsh", error=True)
+        assert "[exit 0" in run("Write-Output 'after error'", shell="pwsh")
+        assert "[exit 7" in run("& cmd.exe /d /c 'exit 7'", shell="pwsh", error=True)
+        body = run("Write-Host 'first'; [pscustomobject]@{Name='sample'; Count=3} | Format-Table", shell="pwsh")
+        assert body.index("first") < body.index("sample") and "\x1b" not in body, body
+        body = run("Write-Error 'non-terminating'; Write-Output 'still here'", shell="pwsh", error=True)
+        assert "non-terminating" in body and "still here" in body and "CLIXML" not in body, body
+
+        body = call("run", raw=True, cwd=temp, commands=[
+            "export FT_BATCH='isolated'; printf '%s' \"$FT_BATCH\"",
+            {"command": 'test -z "$FT_BATCH" && printf clean', "shell": "bash"},
+            {"command": "Write-Output 'pwsh batch'", "shell": "pwsh"},
+        ])
+        assert all(f"{s}\n[exit 0" in body for s in ("isolated", "clean", "pwsh batch")), body
+
+        marker = root / "unexpected"
+        assert "timed out" in run("(sleep 0.8; printf 'leaked' > unexpected) & wait", cwd=temp, timeout_ms=150, error=True)
+        assert "alive" in run("printf 'alive'")
+        sleep(0.9)
+        assert not marker.exists(), marker
+        assert "timed out" in run("Start-Sleep -Seconds 2", shell="pwsh", timeout_ms=150, error=True)
+        assert "ps alive" in run("Write-Output 'ps alive'", shell="pwsh")
+        python = sys.executable
+        tricky = ["literal & | argument", "", "trailing\\", 'double\\"quote', "雨季"]
+        body = call("run", cwd=temp, commands=[
+            {"argv": [python, "-c", "import json,pathlib,sys; print(pathlib.Path.cwd().name); print(json.dumps(sys.argv[1:]))", *tricky]},
+            {"argv": [python, "-c", "print('native batch')"]},
+        ])
+        assert root.name in body and json.dumps(tricky) + "\n[exit 0" in body and "native batch\n[exit 0" in body, body
+        body = call("run", True, cwd=temp, commands=[{"argv": [python, "-c", "raise SystemExit(7)"]}])
+        assert "[exit 7" in body, body
+        body = call("run", True, cwd=temp, timeout_ms=250, commands=[
+            {"argv": [python, "-c", "import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',"
+                      "'import time; from pathlib import Path; time.sleep(0.6); Path(\"native-leak\").touch()']); time.sleep(2)"]},
+        ])
+        assert "timed out" in body, body
+        sleep(0.7)
+        assert not (root / "native-leak").exists()
+
+        fixture = {
+            ".git/HEAD": "ref: refs/heads/test\n",
+            ".gitignore": "ignored.py\n",
+            "ignored.py": "def load_ignored():\n",
+            "node_modules/dep.js": "const dependency = 1;\n",
+            "src/one.py": "before\ndef load_one():\n    return 1\n",
+            ".two.py": "before\nDEF LOAD_TWO():\n    return 2\n",
+            "guide.md": "# Heading\n\n~~~\n# Not a heading\n~~~\n## Detail\n",
+        }
+        for name, content in fixture.items():
+            p = root / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content, encoding="utf-8")
+        os.utime(root / ".two.py", (1_750_000_000, 1_750_000_000))
+        run("true", cwd=temp)
+        body = call("grep", pattern="def load", type="py")
+        assert "/src/one.py" in body and "/.two.py" not in body and "ignored.py" not in body, body
+        body = call("grep", pattern="def load", type="py", **{"-i": True})
+        assert "/src/one.py" in body and "/.two.py" in body and "[2 files" in body, body
+        content = call("grep", pattern="def load", type="py", output_mode="content", **{"-C": 1})
+        assert "/src/one.py-1-before" in content and "/src/one.py:2:def load_one" in content and "-3-    return 1" in content, content
+        content = call("grep", path=str(root / "src" / "one.py"), pattern="before.*return", multiline=True, output_mode="content", **{"-n": False})
+        assert ":before" in content and ":    return 1" in content and ":1:before" not in content, content
+        body = call("grep", pattern="return", output_mode="count", queries=[{"glob": "**/*.py"}, {"glob": "*.md"}])
+        assert "### [1]" in body and "one.py:1" in body and "### [2]" in body and "No matches" in body, body
+        body = call("grep", pattern="return", glob="*.py", offset=1, head_limit=1)
+        assert "[2 files" in body and len(body.splitlines()) == 2, body
+        first_page = call("grep", pattern="return", glob="*.py", head_limit=1)
+        assert first_page.splitlines()[0] != body.splitlines()[0]
+        assert call("grep", pattern="return", glob="*.py", offset=1, head_limit=1).splitlines()[0] == body.splitlines()[0]
+        shared = call("grep", type="py", queries=[{"pattern": "def load", "-i": True}, {"pattern": "return"}])
+        assert shared.count("[2 files") == 2 and "ignored.py" not in shared, shared
+        (root / "utf8.txt").write_text("first\nfastterm_encoding Ö\nlast\n", encoding="utf-8-sig", newline="\n")
+        (root / "utf16.txt").write_text("first\nfastterm_encoding Ö\nlast\n", encoding="utf-16", newline="\n")
+        (root / "binary.txt").write_bytes(b"\x00fastterm_encoding\n")
+        shared = call("grep", glob="*.txt", queries=[
+            {"pattern": "^fastterm_encoding Ö$"},
+            {"pattern": "first.*last", "multiline": True},
+        ])
+        assert shared.count("[2 files") == 2 and "binary.txt" not in shared, shared
+        (root / "utf8.txt").write_text("first\nfastterm_different\nlast\n", encoding="utf-8")
+        changed = call("grep", glob="*.txt", queries=[{"pattern": "fastterm_encoding"}, {"pattern": "fastterm_different"}])
+        assert changed.count("[1 files") == 2, changed
+        body = call("glob", pattern="*.py")
+        assert ".two.py" in body and "ignored.py" not in body and "one.py" not in body, body
+        body = call("glob", pattern="**/*.py", offset=1, limit=1)
+        assert ".two.py" in body and "[2 files" in body, body
+        body = call("glob", path=temp, no_ignore=True, queries=[{"pattern": "*.py"}, {"pattern": "src/*.py"}])
+        assert "ignored.py" in body and "/src/one.py" in body, body
+        assert "/src/one.py" in call("glob", pattern="src/*.py")
+        assert "/src/one.py" in call("grep", pattern="return", glob="src/*.py")
+        body = call("tree", path=temp, depth=2)
+        assert "src/ (1)" in body and "\n  node_modules/" not in body and "\n  ignored.py" not in body, body
+        body = call("outline", paths=[str(root / "guide.md"), str(root / "src" / "one.py")])
+        assert "# Heading" in body and "## Detail" in body and "Not a heading" not in body and "def load_one" in body, body
+        assert "git version" in call("run", raw=False, command="git --version")
+        print("Compatibility passed: all five tools, Bash/PowerShell state, UTF-8, batch isolation, timeout cleanup, search filters, and pagination.", flush=True)
+
+
+def report(name, samples):
+    print(json.dumps({"test": name, "ms": {k: round(median(v), 2) for k, v in samples.items()}}), flush=True)
+
+
+def benchmark_shells(previous, current):
+    cold = {"baseline": [], "candidate": []}
+    commands = [("baseline", previous), ("candidate", current)]
+    for i in range(7):
+        for label, executable in (commands if i % 2 == 0 else commands[::-1]):
+            start = perf_counter()
+            with Client(executable) as client:
+                client.initialize()
+                _, body, error = client.tool("run", shell="bash", command="printf 'ok\\n'", raw=True)
+                cold[label].append((perf_counter() - start) * 1000)
+                assert not error and body.startswith("ok\n")
+    report("cold start through first Bash command", cold)
+
+    cases = {
+        "warm Bash": ("bash", "printf 'ok\\n'"),
+        "Bash output (4 KiB)": ("bash", "printf '%04096d' 42"),
+        "Bash output (1 MiB)": ("bash", "printf '%01048576d' 42"),
+        "warm PowerShell": ("pwsh", "Write-Output 'ok'"),
+        "PowerShell object table": (
+            "pwsh", "1..4 | ForEach-Object { [pscustomobject]@{Name='name'; Index=$_} } | Format-Table",
+        ),
+    }
+    with Client(previous) as old, Client(current) as new:
+        pair = [("baseline", old), ("candidate", new)]
+        for _, client in pair:
+            client.initialize()
+        for name, (shell, command) in cases.items():
+            samples = {label: [] for label, _ in pair}
+            for i in range(33):
+                output = []
+                for label, client in (pair if i % 2 == 0 else pair[::-1]):
+                    elapsed, body, error = client.tool("run", shell=shell, command=command, raw=True)
+                    assert not error, (label, body)
+                    output.append(re.sub(r"\n?\[exit 0 · \d+ms\]$", "", body).strip())
+                    if i >= 3:
+                        samples[label].append(elapsed)
+                assert output[0] == output[1], (name, output)
+            report(name, samples)
+
+
+def benchmark(legacy, current, root):
+    cold = {"Bun": [], "Rust": []}
+    commands = [("Bun", legacy), ("Rust", current)]
+    for i in range(5):
+        for label, command in (commands if i % 2 == 0 else commands[::-1]):
+            with Client(command) as client:
+                cold[label].append(client.initialize())
+    report("cold initialize", cold)
+    root = root.resolve().as_posix()
+    with Client(legacy) as old, Client(current) as new:
+        cases = {
+            "warm Bash": ("run", {"command": "printf 'ok\\n'", "raw": True}, 15),
+            "warm PowerShell": ("run", {"command": "Write-Output 'ok'", "shell": "pwsh", "raw": True}, 15),
+            "Bash batch x4": ("run", {"commands": ["printf 'ok\\n'"] * 4, "raw": True}, 7),
+            "grep full ComfyUI": ("grep", {"path": root, "pattern": "def load", "glob": "*.py", "head_limit": 500}, 7),
+            "glob full ComfyUI": ("glob", {"path": root, "pattern": "**/*.py", "limit": 25}, 7),
+            "tree full ComfyUI": ("tree", {"path": root, "depth": 2, "max_lines": 60}, 7),
+            "outline ComfyUI": ("outline", {"paths": [f"{root}/comfy/sd.py"]}, 11),
+        }
+        pair = [("Bun", old), ("Rust", new)]
+        for _, client in pair:
+            client.initialize()
+        for name, (tool, params, rounds) in cases.items():
+            samples = {"Bun": [], "Rust": []}
+            for i in range(rounds + 1):
+                responses = []
+                for label, client in (pair if i % 2 == 0 else pair[::-1]):
+                    elapsed, text, error = client.tool(tool, **params)
+                    assert not error, (name, label, text)
+                    responses.append(text)
+                    if i:
+                        samples[label].append(elapsed)
+                if tool == "grep":
+                    paths = [sorted(s.splitlines()[:-1]) for s in responses]
+                    assert paths[0] == paths[1] and paths[0], paths
+                elif tool in {"tree", "glob"}:
+                    counts = [re.search(r"(\d+) files", s)[1] for s in responses]
+                    assert counts[0] == counts[1], counts
+                elif tool == "run":
+                    assert all(s.count("ok\n[exit 0") == len(params.get("commands", [0])) for s in responses), responses
+            report(name, samples)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--exe", type=Path, default=Path(__file__).parent / "target/release/fastterm-rust.exe")
+    parser.add_argument("--benchmark", type=Path)
+    parser.add_argument("--compare-shell", type=Path, help="Compare against another FastTerm executable")
+    args = parser.parse_args()
+    current = [args.exe.resolve()]
+    verify(current)
+    if args.compare_shell:
+        benchmark_shells([args.compare_shell.resolve()], current)
+    if args.benchmark:
+        bun = which("bun")
+        if bun is None:
+            parser.error("Bun is required to benchmark the previous server.")
+        if Path(bun).suffix.lower() in {".cmd", ".bat"}:
+            # npm's shim runs through cmd.exe, whose output can break the JSON stream; time the real executable.
+            bun = check_output([bun, "-e", "process.stdout.write(process.execPath)"], text=True).splitlines()[-1]
+        benchmark([bun, Path(__file__).with_name("server.ts").resolve()], current, args.benchmark)
+
+
+if __name__ == "__main__":
+    main()

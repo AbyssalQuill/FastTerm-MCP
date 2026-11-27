@@ -1,4 +1,7 @@
 fastboot/cache/
 node_modules/
+/term/target/
+/term/bin/
+__pycache__/
 install-state.json
 *.zip

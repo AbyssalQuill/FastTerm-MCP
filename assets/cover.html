@@ -9,6 +9,7 @@
 <head>
 <meta charset="utf-8">
 <title>FastTerm MCP cover</title>
+<script>if (location.search.includes("dark")) document.documentElement.classList.add("dark");</script>
 <style>
   :root {
     /* champagne gold: bright core -> warm edge */
@@ -19,161 +20,277 @@
     --g-halo: rgba(250, 226, 160, .55);
 
     --bg: #ffffff;
-    --dot: #ece6d6;
-    --glow: rgba(240, 208, 130, .32);
+    --dot: #ebe4d1;
+    --glow: rgba(240, 208, 130, .30);
     --ink: #15161a;
-    --muted: #63666e;
-    --faint: #9a9da5;
+    --muted: #5d6068;
+    --faint: #989ba3;
     --title-gold: linear-gradient(180deg, #f8e2a2 0%, #ebca7b 45%, #d2a44f 100%);
-    --title-glow: rgba(236, 200, 120, .22);
-    --num-gold: #cfa453;
+    --title-glow: rgba(236, 200, 120, .26);
+    --num-gold: linear-gradient(180deg, #e9c675 0%, #d2a44f 60%, #c39643 100%);
     --pill-bg: #fbf3dc;
-    --pill-ink: #9b7834;
+    --pill-edge: rgba(201, 160, 79, .22);
+    --pill-ink: #96732f;
     --rule: #ece8dd;
-    --streak: rgba(226, 189, 108, .85);
-    --term-edge: #24262d;
-    --term-shadow: 0 40px 70px -28px rgba(40, 30, 10, .45), 0 12px 24px -12px rgba(40, 30, 10, .25);
+    --card: rgba(255, 255, 255, .78);
+    --card-edge: #eee8d8;
+    --card-shadow: 0 1px 0 rgba(255, 255, 255, .9) inset, 0 10px 22px -16px rgba(80, 60, 20, .35);
+    --ring: rgba(201, 160, 79, .30);
+    --ring-soft: rgba(201, 160, 79, .14);
+    --streak: rgba(214, 172, 88, .9);
+    --term-rim: linear-gradient(160deg, rgba(251, 231, 166, .55), rgba(60, 58, 54, .9) 30%, #26262b 70%, rgba(201, 160, 79, .45));
+    --term-shadow: 0 46px 70px -30px rgba(50, 36, 10, .50), 0 16px 30px -16px rgba(50, 36, 10, .30);
+    --ghost: #1b1b1f;
+    --ghost-2: #24242a;
+    --floor: rgba(214, 172, 88, .30);
   }
   :root.dark {
     --bg: #030303;
-    --dot: #1b1b1d;
-    --glow: rgba(250, 226, 160, .20);
+    --dot: #19191b;
+    --glow: rgba(250, 226, 160, .17);
     --ink: #f6f2e8;
-    --muted: #a8a59c;
+    --muted: #aaa79e;
     --faint: #6f6d67;
     --title-gold: linear-gradient(180deg, #fff9d6 0%, #fbe7a6 40%, #ead093 72%, #d9b873 100%);
-    --title-glow: rgba(250, 226, 160, .40);
-    --num-gold: #fbe7a6;
-    --pill-bg: rgba(250, 230, 166, .10);
+    --title-glow: rgba(250, 226, 160, .42);
+    --num-gold: linear-gradient(180deg, #fff9d6 0%, #fbe7a6 45%, #ead093 100%);
+    --pill-bg: rgba(250, 230, 166, .08);
+    --pill-edge: rgba(250, 230, 166, .18);
     --pill-ink: #fbe7a6;
     --rule: #1f1f22;
-    --streak: rgba(251, 231, 166, .85);
-    --term-edge: #2c2b28;
-    --term-shadow: 0 0 0 1px rgba(250, 230, 166, .10), 0 40px 80px -30px rgba(0, 0, 0, .9), 0 0 100px -24px rgba(250, 226, 160, .30);
+    --card: rgba(16, 16, 17, .82);
+    --card-edge: #222224;
+    --card-shadow: 0 1px 0 rgba(255, 249, 214, .05) inset, 0 12px 26px -18px rgba(0, 0, 0, .9);
+    --ring: rgba(250, 226, 160, .22);
+    --ring-soft: rgba(250, 226, 160, .09);
+    --streak: rgba(251, 231, 166, .9);
+    --term-rim: linear-gradient(160deg, rgba(255, 249, 214, .55), rgba(60, 58, 52, .7) 28%, #1d1d20 70%, rgba(234, 208, 147, .40));
+    --term-shadow: 0 50px 90px -34px rgba(0, 0, 0, .95), 0 0 120px -30px rgba(250, 226, 160, .34);
+    --ghost: #0f0f11;
+    --ghost-2: #141416;
+    --floor: rgba(250, 226, 160, .26);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { width: 1280px; height: 427px; overflow: hidden; background: var(--bg); }
   body {
     position: relative;
-    font-family: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif;
     color: var(--ink);
     -webkit-font-smoothing: antialiased;
   }
+
+  /* ---------- backdrop ---------- */
   .dots {
     position: absolute; inset: 0;
     background-image: radial-gradient(var(--dot) 1.2px, transparent 1.4px);
     background-size: 22px 22px;
-    -webkit-mask-image: radial-gradient(ellipse 70% 120% at 78% 50%, #000 20%, transparent 75%);
+    -webkit-mask-image: radial-gradient(ellipse 58% 115% at 75% 50%, #000 18%, transparent 74%);
   }
   .glow {
-    position: absolute; left: 700px; top: 40px; width: 560px; height: 360px;
-    background: radial-gradient(ellipse at 50% 50%, var(--glow), transparent 68%);
-    filter: blur(10px);
+    position: absolute; left: 640px; top: -10px; width: 640px; height: 450px;
+    background: radial-gradient(ellipse 50% 46% at 50% 52%, var(--glow), transparent 72%);
   }
-  /* glowing champagne node, like a lit neuron */
-  .node {
-    border-radius: 50%;
-    background: radial-gradient(circle at 50% 45%, var(--g-hi) 0%, var(--g-core) 38%, var(--g-mid) 78%, var(--g-deep) 100%);
-    box-shadow: 0 0 0 1px rgba(255, 249, 214, .55) inset, 0 0 10px var(--g-halo), 0 0 22px rgba(250, 226, 160, .25);
+  .rings { position: absolute; left: 0; top: 0; width: 1280px; height: 427px; pointer-events: none; }
+  .floor {
+    position: absolute; left: 760px; top: 362px; width: 440px; height: 34px;
+    background: radial-gradient(ellipse 50% 50% at 50% 50%, var(--floor), transparent 70%);
+    filter: blur(6px);
   }
 
-  /* left column */
-  .copy { position: absolute; left: 76px; top: 72px; width: 600px; }
+  /* glowing champagne node */
+  .node {
+    display: inline-block; border-radius: 50%;
+    background: radial-gradient(circle at 50% 42%, var(--g-hi) 0%, var(--g-core) 38%, var(--g-mid) 78%, var(--g-deep) 100%);
+    box-shadow: 0 0 0 1px rgba(255, 249, 214, .55) inset, 0 0 10px var(--g-halo), 0 0 22px rgba(250, 226, 160, .25);
+  }
+  :root:not(.dark) .copy .node { box-shadow: 0 0 0 1px #dcb86a, 0 0 8px rgba(236, 200, 120, .6); }
+
+  /* ---------- left column ---------- */
+  .copy { position: absolute; left: 72px; top: 58px; width: 580px; z-index: 2; }
   .eyebrow {
     display: inline-flex; align-items: center; gap: 10px;
-    padding: 6px 14px 6px 12px; border-radius: 999px;
+    padding: 7px 15px 7px 12px; border-radius: 999px;
     background: var(--pill-bg); color: var(--pill-ink);
-    font: 600 12px/1 "Cascadia Code", "Cascadia Mono", monospace; letter-spacing: .16em;
+    box-shadow: 0 0 0 1px var(--pill-edge) inset;
+    font: 600 12px/1 "Cascadia Code", monospace; letter-spacing: .16em;
   }
   .eyebrow .node { width: 8px; height: 8px; }
-  :root:not(.dark) .eyebrow .node { box-shadow: 0 0 0 1px #dcb86a, 0 0 8px rgba(236, 200, 120, .6); }
   h1 {
-    margin-top: 22px;
-    font-size: 86px; line-height: .95; font-weight: 700; letter-spacing: -.035em;
+    margin-top: 20px; white-space: nowrap;
+    font-size: 90px; line-height: .94; font-weight: 700; letter-spacing: -.04em;
   }
-  h1 span {
+  h1 .gold {
     position: relative; isolation: isolate; display: inline-block;
-    font-weight: 600;
+    font-weight: 600; letter-spacing: -.03em; padding-right: 4px;
     background: var(--title-gold);
     -webkit-background-clip: text; background-clip: text; color: transparent;
   }
-  /* soft glow: a blurred copy of the word behind it (filters on clipped text glow as a box) */
-  h1 span::before {
-    content: "MCP"; position: absolute; inset: 0; z-index: -1;
-    color: var(--title-glow); filter: blur(7px);
+  /* glow: blurred copy behind the clipped text */
+  h1 .gold::before {
+    content: "MCP"; position: absolute; left: 0; top: 0; z-index: -1;
+    color: var(--title-glow); filter: blur(9px);
   }
-  .sub { margin-top: 16px; font-size: 22px; line-height: 1.35; color: var(--muted); font-weight: 400; letter-spacing: -.005em; }
+  .sub {
+    margin-top: 16px; font-size: 23px; line-height: 1.3; font-weight: 400;
+    color: var(--muted); letter-spacing: -.008em;
+  }
 
-  .stats { display: flex; gap: 34px; margin-top: 34px; padding-top: 22px; border-top: 1px solid var(--rule); width: 540px; }
-  .stat b { display: block; font-size: 27px; font-weight: 650; letter-spacing: -.02em; line-height: 1; }
-  .stat b em { font-style: normal; color: var(--num-gold); }
-  :root.dark .stat b em { text-shadow: 0 0 14px rgba(250, 226, 160, .45); }
-  .stat small { display: block; margin-top: 8px; font: 500 12px/1.3 "Cascadia Code", monospace; color: var(--faint); letter-spacing: .02em; }
-  .stat small s { text-decoration-thickness: 1px; }
+  .stats-cap {
+    display: flex; align-items: center; gap: 12px; margin-top: 28px;
+    font: 500 11px/1 "Cascadia Code", monospace; letter-spacing: .14em; text-transform: uppercase;
+    color: var(--faint); width: 548px;
+  }
+  .stats-cap::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, var(--rule), transparent); }
+  .stats { display: flex; gap: 12px; margin-top: 13px; }
+  .stat {
+    width: 174px; padding: 13px 16px 12px; border-radius: 13px;
+    background: var(--card); border: 1px solid var(--card-edge); box-shadow: var(--card-shadow);
+    position: relative; overflow: hidden;
+  }
+  .stat::before {
+    content: ""; position: absolute; left: 16px; right: 16px; top: 0; height: 1px;
+    background: linear-gradient(90deg, transparent, var(--g-mid), transparent); opacity: .8;
+  }
+  .stat b { display: flex; align-items: baseline; gap: 5px; line-height: 1; }
+  .stat b em {
+    font-style: normal; font-size: 30px; font-weight: 650; letter-spacing: -.03em;
+    background: var(--num-gold); -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .stat b span { font-size: 15px; font-weight: 500; color: var(--muted); }
+  .stat .lbl { margin-top: 8px; font-size: 13.5px; font-weight: 600; letter-spacing: -.005em; }
+  .stat .was { margin-top: 3px; font: 500 11.5px/1.2 "Cascadia Code", monospace; color: var(--faint); }
+  .stat .was s { text-decoration-thickness: 1px; }
 
-  /* motion streaks */
-  .streak { position: absolute; height: 2px; border-radius: 2px; background: linear-gradient(90deg, transparent, var(--streak)); }
+  /* ---------- motion streaks ---------- */
+  .streak { position: absolute; height: 2px; border-radius: 2px; background: linear-gradient(90deg, transparent, var(--streak)); z-index: 1; }
+  .streak::after {
+    content: ""; position: absolute; right: -2px; top: -2px; width: 6px; height: 6px; border-radius: 50%;
+    background: var(--g-core); box-shadow: 0 0 8px var(--g-halo);
+  }
 
-  /* terminal (dark in both themes) */
+  /* ---------- terminal stack ---------- */
+  .stack { position: absolute; left: 722px; top: 74px; width: 486px; z-index: 2; }
+  .ghost {
+    position: absolute; border-radius: 16px; border: 1px solid rgba(255, 255, 255, .04);
+  }
+  .ghost.g2 { left: 44px; right: 44px; top: -24px; height: 60px; background: var(--ghost-2); opacity: .55; }
+  .ghost.g1 { left: 22px; right: 22px; top: -12px; height: 60px; background: var(--ghost); opacity: .85; }
+  :root:not(.dark) .ghost.g2 { background: #efebe2; opacity: 1; box-shadow: 0 0 0 1px #e6e1d5 inset; }
+  :root:not(.dark) .ghost.g1 { background: #dcd7cb; opacity: 1; box-shadow: 0 0 0 1px #d2ccbe inset; }
   .term {
-    position: absolute; left: 726px; top: 50%; transform: translateY(-50%); width: 480px;
-    border-radius: 16px; background: #141416; border: 1px solid var(--term-edge);
-    box-shadow: var(--term-shadow); overflow: hidden;
+    position: relative; border-radius: 16px; padding: 1px;
+    background: var(--term-rim); box-shadow: var(--term-shadow);
   }
-  .bar { height: 40px; display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid #232326; position: relative; }
-  .bar i { width: 11px; height: 11px; border-radius: 50%; background: #343338; margin-right: 8px; }
-  .bar i.node { background: radial-gradient(circle at 50% 45%, #fff9d6 0%, #fbe7a6 40%, #ead093 80%, #c9a04f 100%); }
-  .bar span { position: absolute; left: 0; right: 0; text-align: center; font: 500 12px/1 "Cascadia Code", monospace; color: #6f6d67; letter-spacing: .04em; }
-  .body { padding: 18px 22px 20px; font: 400 14.5px/1.72 "Cascadia Code", "Cascadia Mono", monospace; color: #eeeae0; }
-  .row { display: flex; align-items: center; }
+  .term-in {
+    border-radius: 15px; overflow: hidden;
+    background:
+      radial-gradient(ellipse 70% 60% at 85% 0%, rgba(250, 226, 160, .07), transparent 70%),
+      linear-gradient(180deg, #17171a 0%, #111113 100%);
+  }
+  .bar {
+    height: 42px; display: flex; align-items: center; padding: 0 16px; position: relative;
+    border-bottom: 1px solid #222225;
+    background: linear-gradient(180deg, rgba(255, 255, 255, .03), transparent);
+  }
+  .bar i { width: 11px; height: 11px; border-radius: 50%; background: #333338; margin-right: 8px; }
+  .bar i.node { box-shadow: 0 0 0 1px rgba(255, 249, 214, .5) inset, 0 0 10px rgba(250, 226, 160, .65); }
+  .bar .title {
+    position: absolute; left: 0; right: 0; text-align: center;
+    font: 500 12px/1 "Cascadia Code", monospace; color: #77746d; letter-spacing: .04em;
+  }
+  .bar .warm {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 7px;
+    font: 600 10.5px/1 "Cascadia Code", monospace; letter-spacing: .14em; color: #fbe7a6;
+    padding: 5px 9px 5px 8px; border-radius: 999px; background: rgba(250, 230, 166, .08);
+    box-shadow: 0 0 0 1px rgba(250, 230, 166, .16) inset;
+  }
+  .bar .warm .node { width: 6px; height: 6px; margin: 0; }
+
+  .body { padding: 16px 20px 18px; font: 400 14.5px/1.7 "Cascadia Code", monospace; color: #eeeae0; }
+  .row { display: flex; align-items: center; height: 26px; }
   .row .p { color: #fbe7a6; margin-right: 10px; text-shadow: 0 0 10px rgba(250, 226, 160, .55); }
   .row .cmd { flex: 1; white-space: nowrap; }
   .row .t {
+    display: inline-flex; align-items: center; gap: 7px;
     font-size: 12px; line-height: 1; padding: 5px 9px; border-radius: 6px;
-    color: #fbe7a6; background: rgba(250, 230, 166, .10); letter-spacing: .02em;
+    color: #fbe7a6; background: rgba(250, 230, 166, .09); letter-spacing: .02em;
     box-shadow: 0 0 0 1px rgba(250, 230, 166, .14) inset;
   }
-  .row .t u { text-decoration: none; color: #85827a; margin-right: 6px; }
-  .out { color: #7d7b75; padding-left: 22px; margin-bottom: 6px; }
+  .row .t u { text-decoration: none; color: #85827a; }
+  .out { color: #7f7c75; padding-left: 21px; height: 24px; line-height: 24px; margin-bottom: 8px; white-space: nowrap; }
+  .out::before { content: "└ "; color: #45433f; }
   .cursor {
-    display: inline-block; width: 9px; height: 18px; vertical-align: -3px; border-radius: 1px;
+    display: inline-block; width: 9px; height: 18px; border-radius: 1px;
     background: linear-gradient(180deg, #fff9d6, #fbe7a6 45%, #ead093);
     box-shadow: 0 0 10px rgba(250, 226, 160, .75), 0 0 24px rgba(250, 226, 160, .35);
   }
 </style>
 </head>
 <body>
-  <div class="dots"></div>
   <div class="glow"></div>
+  <div class="dots"></div>
+
+  <!-- warm rings radiating from the terminal -->
+  <svg class="rings" viewBox="0 0 1280 427" aria-hidden="true">
+    <defs>
+      <radialGradient id="fade" cx="965" cy="214" r="330" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#fff" stop-opacity="1"/>
+        <stop offset=".75" stop-color="#fff" stop-opacity=".5"/>
+        <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+      </radialGradient>
+      <mask id="m"><rect width="1280" height="427" fill="url(#fade)"/></mask>
+    </defs>
+    <g mask="url(#m)" fill="none">
+      <circle cx="965" cy="214" r="200" style="stroke: var(--ring)" stroke-width="1"/>
+      <circle cx="965" cy="214" r="252" style="stroke: var(--ring-soft)" stroke-width="1" stroke-dasharray="2 6"/>
+      <circle cx="965" cy="214" r="306" style="stroke: var(--ring-soft)" stroke-width="1"/>
+      <!-- tick marks on the inner ring -->
+      <circle cx="965" cy="214" r="200" style="stroke: var(--ring)" stroke-width="5" stroke-dasharray="1 30.4" opacity=".7"/>
+    </g>
+    <!-- lit nodes on the rings -->
+    <g>
+      <circle cx="785" cy="301" r="3" fill="#fbe7a6" opacity=".9"/>
+      <circle cx="1159" cy="139" r="2.5" fill="#ead093" opacity=".8"/>
+      <circle cx="1217" cy="232" r="2" fill="#ead093" opacity=".55"/>
+    </g>
+  </svg>
+  <div class="floor"></div>
 
   <div class="copy">
-    <div class="eyebrow"><i class="node"></i>MCP SERVER · WINDOWS</div>
-    <h1>FastTerm <span>MCP</span></h1>
+    <div class="eyebrow"><i class="node"></i>MCP SERVER · WINDOWS · v1.0.0</div>
+    <h1>FastTerm <span class="gold">MCP</span></h1>
     <p class="sub">Warm terminals for Claude Code &amp; Codex.</p>
+    <div class="stats-cap">Time per tool call · inside Claude Code</div>
     <div class="stats">
-      <div class="stat"><b><em>4</em> ms</b><small>bash · <s>262 ms</s></small></div>
-      <div class="stat"><b><em>18</em> ms</b><small>pwsh · <s>1,378 ms</s></small></div>
-      <div class="stat"><b><em>4.6</em> s</b><small>MCP start · <s>28.6 s</s></small></div>
+      <div class="stat"><b><em>32</em><span>ms</span></b><div class="lbl">Bash call</div><div class="was">was <s>252 ms</s></div></div>
+      <div class="stat"><b><em>21</em><span>ms</span></b><div class="lbl">PowerShell call</div><div class="was">was <s>1,291 ms</s></div></div>
+      <div class="stat"><b><em>27</em><span>ms</span></b><div class="lbl">Glob call</div><div class="was">was <s>433 ms</s></div></div>
     </div>
   </div>
 
-  <div class="streak" style="left:652px; top:176px; width:58px; opacity:.5"></div>
-  <div class="streak" style="left:636px; top:196px; width:74px"></div>
-  <div class="streak" style="left:666px; top:216px; width:44px; opacity:.35"></div>
+  <div class="streak" style="left:652px; top:168px; width:50px; opacity:.45"></div>
+  <div class="streak" style="left:630px; top:190px; width:74px"></div>
+  <div class="streak" style="left:664px; top:212px; width:38px; opacity:.3"></div>
 
-  <div class="term">
-    <div class="bar"><i class="node"></i><i></i><i></i><span>fastterm · warm shell</span></div>
-    <div class="body">
-      <div class="row"><span class="p">❯</span><span class="cmd">git status --short</span><span class="t"><u>bash</u>4 ms</span></div>
-      <div class="out">M  README.md</div>
-      <div class="row"><span class="p">❯</span><span class="cmd">Get-ChildItem -Name</span><span class="t"><u>pwsh</u>18 ms</span></div>
-      <div class="out">assets  fastboot  setup  term</div>
-      <div class="row"><span class="p">❯</span><span class="cmd">grep "TODO" · 3 queries</span><span class="t"><u>rg</u>0.17 s</span></div>
-      <div class="out">3 searches · 1 call</div>
-      <div class="row"><span class="p">❯</span><span class="cursor"></span></div>
-    </div>
+  <div class="stack">
+    <div class="ghost g2"></div>
+    <div class="ghost g1"></div>
+    <div class="term"><div class="term-in">
+      <div class="bar">
+        <i class="node"></i><i></i><i></i>
+        <span class="title">fastterm · warm shell</span>
+        <span class="warm"><i class="node"></i>READY</span>
+      </div>
+      <div class="body">
+        <div class="row"><span class="p">❯</span><span class="cmd">git status --short</span><span class="t"><u>bash</u>32 ms</span></div>
+        <div class="out">M  README.md</div>
+        <div class="row"><span class="p">❯</span><span class="cmd">Get-ChildItem -Name</span><span class="t"><u>pwsh</u>21 ms</span></div>
+        <div class="out">assets  fastboot  setup  term</div>
+        <div class="row"><span class="p">❯</span><span class="cmd">glob *.md · *.ts · *.py</span><span class="t"><u>rg</u>27 ms</span></div>
+        <div class="out">3 searches · 1 call</div>
+        <div class="row"><span class="p">❯</span><span class="cursor"></span></div>
+      </div>
+    </div></div>
   </div>
-
-  <script>if (location.search.includes("dark")) document.documentElement.classList.add("dark");</script>
 </body>
 </html>

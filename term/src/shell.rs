@@ -1,0 +1,948 @@
+use crate::{MAX_OUT, Result, env_number, flag, number, resolve, slash, string};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use memchr::{memchr, memmem::Finder};
+use rayon::prelude::*;
+use regex::Regex;
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, VecDeque},
+    env,
+    io::{self, BufRead, Read, Write},
+    path::{Path, PathBuf},
+    process::{self, Child, ChildStdin, Command, ExitStatus, Stdio},
+    sync::{
+        LazyLock, Mutex, OnceLock, RwLock,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Bash,
+    Pwsh,
+}
+
+impl Kind {
+    pub fn of(args: &Value) -> Self {
+        Self::with_default(args, Self::Bash)
+    }
+
+    fn with_default(args: &Value, default: Self) -> Self {
+        match args["shell"].as_str() {
+            Some("bash") => Self::Bash,
+            Some("pwsh") => Self::Pwsh,
+            _ => default,
+        }
+    }
+}
+
+static GIT_ROOT: LazyLock<PathBuf> = LazyLock::new(|| {
+    env::var_os("TERM_GIT_ROOT")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let git = which::which("git").ok()?;
+            let dir = git.parent()?;
+            let parent = dir.parent()?;
+            if parent.join("usr/bin/bash.exe").is_file() {
+                Some(parent.into())
+            } else if parent.parent()?.join("usr/bin/bash.exe").is_file() {
+                Some(parent.parent()?.into())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| PathBuf::from("C:/Program Files/Git"))
+});
+static BASH: LazyLock<PathBuf> = LazyLock::new(|| {
+    env::var_os("TERM_BASH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                GIT_ROOT.join("usr/bin/bash.exe")
+            } else {
+                PathBuf::from("bash")
+            }
+        })
+});
+static PWSH: LazyLock<PathBuf> = LazyLock::new(|| {
+    env::var_os("TERM_PWSH")
+        .map(PathBuf::from)
+        .or_else(|| which::which("pwsh").ok())
+        .or_else(|| which::which("powershell").ok())
+        .unwrap_or_else(|| "powershell.exe".into())
+});
+static PWSH_WORKER: LazyLock<String> = LazyLock::new(|| {
+    let bytes: Vec<u8> = include_str!("pwsh_worker.ps1")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    STANDARD.encode(bytes)
+});
+static BASH_PATH: LazyLock<Option<std::ffi::OsString>> = LazyLock::new(|| {
+    let mut dirs = vec![GIT_ROOT.join("usr/bin"), GIT_ROOT.join("mingw64/bin")];
+    dirs.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+    env::join_paths(dirs).ok()
+});
+static RTK: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
+    env::var_os("TERM_RTK")
+        .map(PathBuf::from)
+        .or_else(|| which::which("rtk").ok())
+});
+static RTK_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+    r"(^|[;&|(]\s*|\s)(git|gh|ls|tree|find|rg|diff|npm|npx|pnpm|bun|bunx|yarn|cargo|pytest|mypy|ruff|tsc|eslint|prettier|jest|vitest|playwright|next|docker|kubectl|go|dotnet|curl|wget|wc|pip|prisma|psql|aws)\b",
+).unwrap()
+});
+static RTK_CACHE: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+// Windows only permits the handle-list entries to be supplied as inheritable.
+// Keep their lifetime disjoint from other child creation in this process.
+static SPAWN_LOCK: RwLock<()> = RwLock::new(());
+
+fn spawn(command: &mut Command) -> io::Result<Child> {
+    let _lock = SPAWN_LOCK.read().unwrap();
+    command.spawn()
+}
+
+fn rewrite(command: &str, kind: Kind, raw: bool) -> Option<String> {
+    if raw || kind == Kind::Pwsh || command.contains('\n') || !RTK_WORDS.is_match(command) {
+        return None;
+    }
+    if let Some(v) = RTK_CACHE.lock().unwrap().get(command) {
+        return (!v.is_empty()).then(|| v.clone());
+    }
+    let output = RTK.as_ref().and_then(|exe| {
+        let mut builder = Command::new(exe);
+        let mut child = spawn(
+            hidden(&mut builder)
+                .args(["rewrite", command])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null()),
+        )
+        .ok()?;
+        let _job = attach(&mut child).ok()?;
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(child.wait_with_output());
+        });
+        rx.recv_timeout(Duration::from_secs(3)).ok()?.ok()
+    });
+    let result = output
+        .filter(|out| matches!(out.status.code(), Some(0 | 3)))
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|out| out.trim().to_owned())
+        .filter(|out| !out.is_empty() && out != command);
+    let mut cache = RTK_CACHE.lock().unwrap();
+    if cache.len() >= 500 {
+        cache.clear();
+    }
+    cache.insert(command.into(), result.clone().unwrap_or_default());
+    result
+}
+
+fn hidden(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    command
+}
+
+#[cfg(windows)]
+type Job = std::os::windows::io::OwnedHandle;
+#[cfg(not(windows))]
+type Job = ();
+
+#[cfg(windows)]
+fn new_job() -> io::Result<Job> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+    unsafe {
+        let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = Job::from_raw_handle(handle);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            handle,
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+}
+
+#[cfg(windows)]
+fn job_for(child: &Child) -> io::Result<Job> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+    let job = new_job()?;
+    if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(job)
+}
+
+fn attach(child: &mut Child) -> io::Result<Job> {
+    #[cfg(windows)]
+    {
+        job_for(child).inspect_err(|_| {
+            let _ = child.kill();
+            let _ = child.wait();
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = child;
+        Ok(())
+    }
+}
+
+fn sh_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+fn output_pipe(kind: Kind) -> io::Result<(io::PipeReader, io::PipeWriter)> {
+    #[cfg(windows)]
+    if kind == Kind::Bash {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::Pipes::CreatePipe;
+        let mut read = std::ptr::null_mut();
+        let mut write = std::ptr::null_mut();
+        // The pipe starts non-inheritable; Command redirects only the write
+        // handle to its child. Successful calls transfer both handles to Rust.
+        if unsafe { CreatePipe(&mut read, &mut write, std::ptr::null(), 65_536) } != 0 {
+            let read = unsafe { OwnedHandle::from_raw_handle(read) };
+            let write = unsafe { OwnedHandle::from_raw_handle(write) };
+            return Ok((read.into(), write.into()));
+        }
+    }
+    let _ = kind;
+    io::pipe()
+}
+
+// Define the completion function once. The user's eval remains at top level so
+// Bash declarations, functions, and working-directory changes persist.
+const BASH_REPORT: &str = r#"__fastterm_report() {
+    local __ft_cwd=$PWD
+    if [[ ${OSTYPE-} == msys* || ${OSTYPE-} == cygwin* ]] && [[ $__ft_cwd != /[a-zA-Z] && $__ft_cwd != /[a-zA-Z]/* && $__ft_cwd != //* ]]; then
+        __ft_cwd=$(builtin pwd -W)
+    fi
+    builtin printf '\n%s%s_%s__FT_END\n' "$2" "$1" "$__ft_cwd"
+}
+"#;
+
+fn native_cwd(path: &str) -> PathBuf {
+    if cfg!(windows) {
+        let p = path.as_bytes();
+        if p.first() == Some(&b'/')
+            && p.get(1).is_some_and(u8::is_ascii_alphabetic)
+            && (p.len() == 2 || p.get(2) == Some(&b'/'))
+        {
+            return format!(
+                "{}:/{}",
+                p[1].to_ascii_uppercase() as char,
+                path.get(3..).unwrap_or("")
+            )
+            .into();
+        }
+    }
+    path.into()
+}
+
+pub struct Session {
+    child: Child,
+    job: Option<Job>,
+    input: ChildStdin,
+    rx: mpsc::Receiver<Vec<u8>>,
+    kind: Kind,
+    sequence: u64,
+    pending: Vec<u8>,
+    pub cwd: Option<PathBuf>,
+}
+
+struct Output {
+    encoding: Vec<u8>,
+    tail: VecDeque<u8>,
+    limit: usize,
+    seen: usize,
+}
+
+impl Output {
+    fn new(limit: usize) -> Self {
+        Self {
+            encoding: Vec::new(),
+            tail: VecDeque::new(),
+            limit,
+            seen: 0,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        self.seen = self.seen.saturating_add(bytes.len());
+        let head = self.limit * 2 / 5;
+        let take = head.saturating_sub(self.encoding.len()).min(bytes.len());
+        self.encoding.extend_from_slice(&bytes[..take]);
+        let bytes = &bytes[take..];
+        let tail_limit = self.limit - head;
+        if bytes.len() >= tail_limit {
+            self.tail.clear();
+            self.tail.extend(&bytes[bytes.len() - tail_limit..]);
+        } else {
+            let trim = (self.tail.len() + bytes.len()).saturating_sub(tail_limit);
+            self.tail.drain(..trim);
+            self.tail.extend(bytes);
+        }
+    }
+
+    fn finish(mut self) -> String {
+        let omitted = self
+            .seen
+            .saturating_sub(self.encoding.len() + self.tail.len());
+        if omitted > 0 {
+            let mut text = String::from_utf8_lossy(&self.encoding).into_owned();
+            text.push_str(&format!(
+                "\n[term: {omitted} bytes omitted; filter the command to see them]\n"
+            ));
+            text.push_str(&String::from_utf8_lossy(self.tail.make_contiguous()));
+            return text.replace('\r', "");
+        }
+        self.encoding.extend(self.tail);
+        String::from_utf8_lossy(&self.encoding).replace('\r', "")
+    }
+}
+
+struct RunResult {
+    output: String,
+    code: Option<i64>,
+    timed_out: bool,
+    ms: u128,
+}
+
+impl Session {
+    fn start(kind: Kind) -> Result<Self> {
+        let mut command = match kind {
+            Kind::Bash => {
+                let mut cmd = Command::new(&*BASH);
+                cmd.args(["--noprofile", "--norc", "-s"]);
+                if cfg!(windows)
+                    && let Some(path) = BASH_PATH.as_ref()
+                {
+                    cmd.env("PATH", path);
+                }
+                cmd
+            }
+            Kind::Pwsh => {
+                let mut cmd = Command::new(&*PWSH);
+                cmd.args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-EncodedCommand",
+                    &PWSH_WORKER,
+                ])
+                .env("TERM", "dumb");
+                cmd
+            }
+        };
+        let (read, write) = output_pipe(kind).map_err(|e| e.to_string())?;
+        let err = write.try_clone().map_err(|e| e.to_string())?;
+        let mut child = spawn(
+            hidden(&mut command)
+                .envs([
+                    ("LANG", "C.UTF-8"),
+                    ("PYTHONIOENCODING", "utf-8"),
+                    ("PYTHONUTF8", "1"),
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::from(write))
+                .stderr(Stdio::from(err)),
+        )
+        .map_err(|e| {
+            format!(
+                "Couldn't start {}: {e}",
+                command.get_program().to_string_lossy()
+            )
+        })?;
+        let job = attach(&mut child)
+            .map_err(|e| format!("Couldn't isolate the shell process tree: {e}"))?;
+        // Drop the command's copy of the write ends before reading the pipe.
+        drop(command);
+        let mut input = child.stdin.take().unwrap();
+        if kind == Kind::Bash {
+            input
+                .write_all(BASH_REPORT.as_bytes())
+                .map_err(|e| format!("Bash initialization failed: {e}"))?;
+        }
+        let (tx, rx) = mpsc::sync_channel(16);
+        thread::spawn(move || {
+            let mut pipe = read;
+            let mut buffer = vec![0; if kind == Kind::Bash { 32_768 } else { 8192 }];
+            loop {
+                match pipe.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(n) if tx.send(buffer[..n].to_vec()).is_ok() => {}
+                    _ => break,
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            job: Some(job),
+            input,
+            rx,
+            kind,
+            sequence: 0,
+            pending: Vec::new(),
+            cwd: None,
+        })
+    }
+
+    fn alive(&mut self) -> bool {
+        self.child.try_wait().is_ok_and(|status| status.is_none())
+    }
+
+    fn run(
+        &mut self,
+        command: &str,
+        cwd: Option<&str>,
+        timeout: Duration,
+        limit: usize,
+    ) -> Result<RunResult> {
+        if command.contains('\0') {
+            return Err("The command contains a NUL byte.".into());
+        }
+        self.sequence += 1;
+        let marker = format!("\n__FASTTERM_{}_{}_", self.child.id(), self.sequence);
+        let t = Instant::now();
+        let line = match self.kind {
+            Kind::Bash => {
+                let cd = cwd
+                    .map(|p| format!("builtin cd -- {} && ", sh_quote(&p.replace('\\', "/"))))
+                    .unwrap_or_default();
+                format!(
+                    "{cd}builtin eval -- {}; __fastterm_report \"$?\" {}\n",
+                    sh_quote(command),
+                    &marker[1..]
+                )
+            }
+            Kind::Pwsh => {
+                let encoded = STANDARD.encode(command.as_bytes());
+                let cd = cwd
+                    .map(|p| STANDARD.encode(p.as_bytes()))
+                    .unwrap_or_default();
+                format!("{} {cd} {encoded}\n", &marker[1..])
+            }
+        };
+        self.input
+            .write_all(line.as_bytes())
+            .map_err(|e| format!("Shell input failed: {e}"))?;
+        let prefix = marker.as_bytes();
+        let finder = Finder::new(prefix);
+        let mut data = std::mem::take(&mut self.pending);
+        let mut output = Output::new(limit);
+        let mut code = None;
+        let mut timed_out = false;
+        let mut exited = false;
+        loop {
+            if let Some(at) = finder.find(&data) {
+                output.push(&data[..at]);
+                data.drain(..at + prefix.len());
+                while memchr(b'\n', &data).is_none() {
+                    match self.rx.recv_timeout(timeout.saturating_sub(t.elapsed())) {
+                        Ok(chunk) => data.extend(chunk),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            timed_out = true;
+                            break;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            exited = true;
+                            break;
+                        }
+                    }
+                }
+                if let Some(end) = memchr(b'\n', &data) {
+                    let content = String::from_utf8_lossy(&data[..end]);
+                    if let Some((exit, cwd)) = content
+                        .trim_end_matches('\r')
+                        .strip_suffix("__FT_END")
+                        .and_then(|s| s.split_once('_'))
+                    {
+                        code = exit.parse::<i64>().ok();
+                        self.cwd = Some(native_cwd(cwd));
+                        self.pending = data.split_off(end + 1);
+                        break;
+                    }
+                    output.push(prefix);
+                    output.push(&data[..=end]);
+                    data.drain(..=end);
+                    continue;
+                }
+                output.push(&data);
+                break;
+            }
+            let keep = prefix.len().saturating_sub(1);
+            if data.len() > keep {
+                let cutoff = data.len() - keep;
+                output.push(&data[..cutoff]);
+                data.drain(..cutoff);
+            }
+            match self.rx.recv_timeout(timeout.saturating_sub(t.elapsed())) {
+                Ok(chunk) => {
+                    data.extend(chunk);
+                    if t.elapsed() >= timeout {
+                        timed_out = true;
+                        output.push(&data);
+                        break;
+                    }
+                }
+                Err(e) => {
+                    timed_out = e == mpsc::RecvTimeoutError::Timeout;
+                    exited = !timed_out;
+                    output.push(&data);
+                    break;
+                }
+            }
+        }
+        let mut output = output.finish();
+        if exited {
+            output.push_str("\n[term: shell exited]");
+        }
+        if timed_out || exited {
+            drop(self.job.take());
+            let _ = self.child.kill();
+            self.cwd = None;
+        }
+        Ok(RunResult {
+            output,
+            code,
+            timed_out,
+            ms: t.elapsed().as_millis(),
+        })
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if self.job.take().is_some() {
+            // Closing the Job handle terminates all member processes. Windows
+            // releases process objects when the remaining handles are closed.
+            return;
+        }
+        let _ = self.child.kill();
+        #[cfg(not(windows))]
+        let _ = self.child.wait();
+    }
+}
+
+fn formatted(result: RunResult, rtk: bool, native: bool) -> (String, bool) {
+    let text = result.output.trim_end();
+    let status = if result.timed_out {
+        let action = if native {
+            "process tree terminated"
+        } else {
+            "shell restarted"
+        };
+        format!("[timed out; {action} · {}ms]", result.ms)
+    } else {
+        let code = result
+            .code
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "?".into());
+        format!(
+            "[exit {code} · {}ms{}]",
+            result.ms,
+            if rtk { " · rtk" } else { "" }
+        )
+    };
+    (
+        if text.is_empty() {
+            status
+        } else {
+            format!("{text}\n{status}")
+        },
+        result.timed_out || result.code != Some(0),
+    )
+}
+
+fn timeout(args: &Value) -> Duration {
+    Duration::from_millis(number(args, "timeout_ms", 120_000).min(86_400_000) as u64)
+}
+
+pub fn run_primary(
+    kind: Kind,
+    session: &mut Option<Session>,
+    args: &Value,
+) -> Result<(String, bool)> {
+    let cmd = string(args, "command")?;
+    if session.as_mut().is_none_or(|s| !s.alive()) || flag(args, "restart") {
+        drop(session.take());
+        *session = Some(Session::start(kind)?);
+    }
+    let condensed = rewrite(cmd, kind, flag(args, "raw"));
+    let r = session.as_mut().unwrap().run(
+        condensed.as_deref().unwrap_or(cmd),
+        args["cwd"].as_str(),
+        timeout(args),
+        MAX_OUT.saturating_sub(100),
+    );
+    if !r.as_ref().is_ok_and(|r| !r.timed_out && r.code.is_some()) {
+        drop(session.take());
+    }
+    r.map(|result| formatted(result, condensed.is_some(), false))
+}
+
+struct Pool {
+    clean: Mutex<Vec<Session>>,
+    filling: Mutex<()>,
+    kind: Kind,
+    size: AtomicUsize,
+    adaptive: bool,
+}
+
+impl Pool {
+    fn fill(&'static self) {
+        thread::spawn(move || {
+            let Ok(_token) = self.filling.try_lock() else {
+                return;
+            };
+            loop {
+                if self.clean.lock().unwrap().len() >= self.size.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(session) = Session::start(self.kind) else {
+                    break;
+                };
+                self.clean.lock().unwrap().push(session);
+            }
+        });
+    }
+
+    fn take(&'static self) -> Result<Session> {
+        let spare = self.clean.lock().unwrap().pop();
+        spare.map_or_else(|| Session::start(self.kind), Ok)
+    }
+
+    fn prepare(&'static self, demand: usize) {
+        if self.adaptive {
+            self.size.fetch_max(demand.min(12), Ordering::Relaxed);
+        }
+        if self.size.load(Ordering::Relaxed) > self.clean.lock().unwrap().len() {
+            self.fill();
+        }
+    }
+}
+
+fn pool(kind: Kind) -> &'static Pool {
+    static BASH_POOL: OnceLock<Pool> = OnceLock::new();
+    static PWSH_POOL: OnceLock<Pool> = OnceLock::new();
+    let (cell, key, size) = if kind == Kind::Bash {
+        (&BASH_POOL, "TERM_SPARES", 2)
+    } else {
+        (&PWSH_POOL, "TERM_PWSH_SPARES", 1)
+    };
+    cell.get_or_init(|| Pool {
+        clean: Mutex::new(Vec::new()),
+        filling: Mutex::new(()),
+        kind,
+        size: AtomicUsize::new(env_number(key, size, 16)),
+        adaptive: env::var_os(key).is_none(),
+    })
+}
+
+pub fn prime_bash_spares() {
+    pool(Kind::Bash).prepare(0);
+}
+
+fn native_spec<'a>(item: &'a Value, cwd: &Path) -> Result<(PathBuf, Vec<&'a str>)> {
+    let args = item["argv"]
+        .as_array()
+        .ok_or("Provide argv as an array of strings.")?;
+    let (program, args) = args
+        .split_first()
+        .ok_or("argv must include an executable.")?;
+    let program = program.as_str().ok_or("argv must contain strings.")?;
+    let path = Path::new(program);
+    let path = if path.is_absolute() || path.components().count() > 1 {
+        let base = resolve(cwd, program);
+        if base.extension().is_none() {
+            base.with_extension("exe")
+        } else {
+            base
+        }
+    } else {
+        which::which_in(program, env::var_os("PATH"), cwd)
+            .map_err(|_| format!("Executable not found: {program}"))?
+    };
+    if !path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
+    {
+        return Err("Native argv requires an .exe; use a shell command for scripts.".into());
+    }
+    if !path.is_file() {
+        return Err(format!("Executable not found: {}", slash(&path)));
+    }
+    let args: Result<Vec<&str>> = args
+        .iter()
+        .map(|arg| {
+            let text = arg.as_str().ok_or("argv must contain strings.")?;
+            if text.contains('\0') {
+                return Err("NUL in a process argument.".into());
+            }
+            Ok(text)
+        })
+        .collect();
+    Ok((path, args?))
+}
+
+// The parent attaches this worker to a kill-on-close Job before sending input.
+// Its executable then inherits that Job before it can launch other processes.
+pub fn native_worker() -> ! {
+    let status = (|| -> Result<ExitStatus> {
+        let mut line = String::new();
+        io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        let args: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+        let cwd = Path::new(string(&args, "cwd")?);
+        let (program, args) = native_spec(&args, cwd)?;
+        hidden(&mut Command::new(program))
+            .args(args)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .status()
+            .map_err(|e| e.to_string())
+    })();
+    match status {
+        Ok(status) => process::exit(status.code().unwrap_or(1)),
+        Err(error) => {
+            eprintln!("{error}");
+            process::exit(127);
+        }
+    }
+}
+
+enum NativeEvent {
+    Bytes(Vec<u8>),
+    Eof,
+    Status(io::Result<ExitStatus>),
+}
+
+enum NativeChild {
+    Rust(Child),
+    #[cfg(windows)]
+    Windows(std::os::windows::io::OwnedHandle),
+}
+
+impl NativeChild {
+    fn wait(self) -> io::Result<ExitStatus> {
+        match self {
+            Self::Rust(mut child) => child.wait(),
+            #[cfg(windows)]
+            Self::Windows(child) => crate::native_windows::wait(child),
+        }
+    }
+}
+
+fn launch_native(
+    cwd: &Path,
+    program: &Path,
+    arguments: &[&str],
+) -> Result<(io::PipeReader, Job, NativeChild)> {
+    let (read, write) = output_pipe(Kind::Bash).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if env::var_os("TERM_NATIVE_WORKER").is_none() {
+        let launched = new_job().and_then(|job| {
+            let _lock = SPAWN_LOCK.write().unwrap();
+            crate::native_windows::spawn(program, arguments, cwd, &write, &job)
+                .map(|child| (job, child))
+        });
+        match launched {
+            Ok((job, child)) => return Ok((read, job, NativeChild::Windows(child))),
+            Err(error) if env::var_os("TERM_NATIVE_REQUIRE_DIRECT").is_some() => {
+                return Err(error.to_string());
+            }
+            Err(_) => {}
+        }
+    }
+
+    let request = json!({"cwd": cwd, "argv": std::iter::once(slash(program))
+        .chain(arguments.iter().map(|arg| (*arg).to_owned())).collect::<Vec<_>>()});
+    let err = write.try_clone().map_err(|e| e.to_string())?;
+    let mut launcher = Command::new(env::current_exe().map_err(|e| e.to_string())?);
+    let mut child = spawn(
+        hidden(&mut launcher)
+            .arg("--native-worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::from(write))
+            .stderr(Stdio::from(err)),
+    )
+    .map_err(|e| e.to_string())?;
+    drop(launcher);
+    let job = attach(&mut child).map_err(|e| e.to_string())?;
+    {
+        let mut input = child.stdin.take().unwrap();
+        serde_json::to_writer(&mut input, &request).map_err(|e| e.to_string())?;
+        input.write_all(b"\n").map_err(|e| e.to_string())?;
+    }
+    Ok((read, job, NativeChild::Rust(child)))
+}
+
+fn run_native(cwd: &Path, item: &Value, timeout: Duration, limit: usize) -> Result<RunResult> {
+    if !cfg!(windows) {
+        return Err("Native argv is available on Windows.".into());
+    }
+    let t = Instant::now();
+    let (program, arguments) = native_spec(item, cwd)?;
+    let (mut read, job, child) = launch_native(cwd, &program, &arguments)?;
+    let mut job = Some(job);
+    let (sender, events) = mpsc::sync_channel(16);
+    let pipe = sender.clone();
+    thread::spawn(move || {
+        let mut buffer = [0; 32_768];
+        loop {
+            match read.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(n) if pipe.send(NativeEvent::Bytes(buffer[..n].to_vec())).is_err() => return,
+                Ok(_) => {}
+            }
+        }
+        let _ = pipe.send(NativeEvent::Eof);
+    });
+    thread::spawn(move || {
+        let _ = sender.send(NativeEvent::Status(child.wait()));
+    });
+    let mut output = Output::new(limit);
+    let mut code = None;
+    let mut eof = false;
+    let mut timed_out = false;
+    loop {
+        match events.recv_timeout(timeout.saturating_sub(t.elapsed())) {
+            Ok(NativeEvent::Bytes(bytes)) => output.push(&bytes),
+            Ok(NativeEvent::Eof) => eof = true,
+            Ok(NativeEvent::Status(status)) => {
+                code = status
+                    .map_err(|e| e.to_string())?
+                    .code()
+                    .map(i64::from)
+                    .or(Some(1));
+                drop(job.take());
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                timed_out = true;
+                break;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if eof && code.is_some() {
+            break;
+        }
+        if t.elapsed() >= timeout {
+            timed_out = true;
+            break;
+        }
+    }
+    Ok(RunResult {
+        output: output.finish(),
+        code,
+        timed_out,
+        ms: t.elapsed().as_millis(),
+    })
+}
+
+pub fn run_batch(cwd: &Path, args: &Value) -> Result<(String, bool)> {
+    let commands = args["commands"].as_array().ok_or("Provide commands.")?;
+    let default = Kind::of(args);
+    let cwd_text = slash(cwd);
+    let base = args["cwd"].as_str().unwrap_or(&cwd_text);
+    let per = (*MAX_OUT / commands.len().max(1)).max(128);
+    let bash_count = commands
+        .iter()
+        .filter(|item| {
+            item.get("argv").is_none() && Kind::with_default(item, default) == Kind::Bash
+        })
+        .count();
+    let pwsh_count = commands
+        .iter()
+        .filter(|item| {
+            item.get("argv").is_none() && Kind::with_default(item, default) == Kind::Pwsh
+        })
+        .count();
+    let results: Vec<_> = commands
+        .par_iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let cmd = item.as_str().or_else(|| item["command"].as_str());
+            let label: String = cmd
+                .or_else(|| item["argv"].get(0).and_then(Value::as_str))
+                .unwrap_or_default()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(100)
+                .collect();
+            let kind = Kind::with_default(item, default);
+            let result = (|| {
+                if item.get("argv").is_some() {
+                    if cmd.is_some() || item.get("shell").is_some() {
+                        return Err("Choose either an argv job or a shell command.".into());
+                    }
+                    let directory = resolve(cwd, item["cwd"].as_str().unwrap_or(base));
+                    return run_native(
+                        &directory,
+                        item,
+                        timeout(args),
+                        per.saturating_sub(100).max(64),
+                    )
+                    .map(|result| formatted(result, false, true));
+                }
+                let cmd = cmd.ok_or("Provide a command.")?;
+                let condensed = rewrite(cmd, kind, flag(args, "raw"));
+                let mut session = pool(kind).take()?;
+                let result = session.run(
+                    condensed.as_deref().unwrap_or(cmd),
+                    Some(item["cwd"].as_str().unwrap_or(base)),
+                    timeout(args),
+                    per.saturating_sub(100).max(64),
+                )?;
+                Ok::<_, String>(formatted(result, condensed.is_some(), false))
+            })();
+            let (body, error) = result.unwrap_or_else(|e| (format!("term error: {e}"), true));
+            (format!("### [{}] {label}\n{body}", i + 1), error)
+        })
+        .collect();
+    if bash_count > 0 {
+        pool(Kind::Bash).prepare(bash_count.saturating_mul(2));
+    }
+    if pwsh_count > 0 {
+        pool(Kind::Pwsh).prepare(pwsh_count);
+    }
+    Ok((
+        results
+            .iter()
+            .map(|r| r.0.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        results.iter().any(|r| r.1),
+    ))
+}

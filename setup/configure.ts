@@ -11,9 +11,10 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, rmSyn
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { wrap, unwrap } from "../fastboot/fbctl.ts";
 
-const ROOT = dirname(dirname(new URL(import.meta.url).pathname.replace(/^\/(\w:)/, "$1"))).replace(/\\/g, "/");
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url))).replace(/\\/g, "/");
 const HOME = process.env.FASTTERM_HOME ?? process.env.USERPROFILE ?? homedir();
 const APPDATA = process.env.FASTTERM_APPDATA ?? process.env.APPDATA ?? join(HOME, "AppData", "Roaming");
 const P = {
@@ -23,15 +24,14 @@ const P = {
   rtk: join(APPDATA, "rtk", "config.toml"),
   state: join(ROOT, "install-state.json"),
 };
-const BUN = process.execPath.replace(/\\/g, "/");
-const TERM = `${ROOT}/term/server.ts`;
+const LEGACY_TERM = `${ROOT}/term/server.ts`;
 const START = "<!-- fastterm:start -->", END = "<!-- fastterm:end -->";
 const RTK_EXCLUDE = ["grep", "egrep", "fgrep"];
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 
 type State = {
   version: 1; root: string; installedAt: string; backups: string[];
-  term: { prev: unknown | null };
+  term: { prev: unknown | null; command?: string };
   env: Record<string, string | null>;
   claudeMd: boolean;
   rtkAdded: string[];
@@ -43,7 +43,7 @@ type State = {
 const CODEX_TOML = join(HOME, ".codex", "config.toml");
 const AGENTS_MD = join(HOME, ".codex", "AGENTS.md");
 const tq = (v: string) => JSON.stringify(v); // TOML basic strings accept JSON escapes
-const codexTermBlock = () => `[mcp_servers.fastterm]\ncommand = ${tq(BUN)}\nargs = [${tq(TERM)}]\n`;
+const codexTermBlock = (command: string) => `[mcp_servers.fastterm]\ncommand = ${tq(command)}\nargs = []\n`;
 // Span of the [mcp_servers.fastterm] table plus any [mcp_servers.fastterm.*] sub-tables.
 function codexTermSpan(text: string): { start: number; end: number } | null {
   const headers = [...text.matchAll(/^\[([^\]\n]+)\]\s*$/gm)];
@@ -54,7 +54,14 @@ function codexTermSpan(text: string): { start: number; end: number } | null {
   while (j < headers.length && isTerm(headers[j][1])) j++;
   return { start: headers[i].index!, end: j < headers.length ? headers[j].index! : text.length };
 }
-const codexTermArgs = (text: string) => ((Bun.TOML.parse(text) as any).mcp_servers?.fastterm?.args ?? []) as string[];
+const codexTerm = (text: string) => (Bun.TOML.parse(text) as any).mcp_servers?.fastterm;
+const normalPath = (value: unknown) => typeof value === "string" ? value.replace(/\\/g, "/") : "";
+function matchesTerm(entry: any, command?: string): boolean {
+  if (!entry) return false;
+  return command
+    ? normalPath(entry.command) === command && (entry.args ?? []).length === 0
+    : normalPath(entry.args?.[0]) === LEGACY_TERM;
+}
 
 const readText = (f: string) => (existsSync(f) ? readFileSync(f, "utf8") : "");
 const readJson = (f: string, d: any) => (existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : d);
@@ -94,13 +101,19 @@ function rtkEdit(add: string[], remove: string[]): string[] {
 // ---------------------------------------------------------------- install
 function install(args: string[]) {
   const opt = (k: string) => args.includes(k);
+  const termExe = opt("--term-exe") ? args[args.indexOf("--term-exe") + 1] : undefined;
+  if (!termExe || !/^fastterm-rust-[a-f0-9]{16}\.exe$/.test(termExe)) {
+    throw new Error("Run install.ps1 to build and select the FastTerm Rust executable.");
+  }
+  const termCommand = `${ROOT}/term/bin/${termExe}`;
+  if (!existsSync(termCommand)) throw new Error(`Missing FastTerm executable: ${termCommand}`);
   const fbArg = args[args.indexOf("--fastboot") + 1];
   const fbNames = args.includes("--fastboot") && fbArg ? fbArg.split(",").map((s) => s.trim()).filter(Boolean) : [];
   if (existsSync(P.state)) {
     if (!opt("--force")) { console.error("FastTerm MCP is already installed here. Run uninstall first, or pass --force."); process.exit(1); }
     uninstall();
   }
-  const st: State = { version: 1, root: ROOT, installedAt: new Date().toISOString(), backups: [], term: { prev: null }, env: {}, claudeMd: false, rtkAdded: [], fastboot: [] };
+  const st: State = { version: 1, root: ROOT, installedAt: new Date().toISOString(), backups: [], term: { prev: null, command: termCommand }, env: {}, claudeMd: false, rtkAdded: [], fastboot: [] };
   // Saved after every step, so a failed install can still be undone with `uninstall`.
   const save = () => write(P.state, JSON.stringify(st, null, 2));
   process.on("exit", (code) => { if (code) console.error("Install stopped early; run uninstall to undo the steps already applied."); });
@@ -111,10 +124,10 @@ function install(args: string[]) {
   const cj = readJson(P.claudeJson, {});
   cj.mcpServers ??= {};
   st.term.prev = cj.mcpServers.fastterm ?? null;
-  cj.mcpServers.fastterm = { type: "stdio", command: BUN, args: [TERM], env: {} };
+  cj.mcpServers.fastterm = { type: "stdio", command: termCommand, args: [], env: {} };
   write(P.claudeJson, JSON.stringify(cj, null, 2));
   save();
-  log(`registered MCP server "fastterm" -> ${TERM}`);
+  log(`registered MCP server "fastterm" -> ${termCommand}`);
 
   // 2. env settings
   if (!opt("--no-settings")) {
@@ -159,9 +172,9 @@ function install(args: string[]) {
       const span = codexTermSpan(text);
       st.codex = { termAdded: false, termPrev: span ? text.slice(span.start, span.end) : null, appended: null, agentsMd: false };
       let out: string;
-      if (span) out = text.slice(0, span.start) + codexTermBlock() + (span.end < text.length ? "\n" : "") + text.slice(span.end);
-      else { st.codex.appended = (text.endsWith("\n") || !text ? "" : "\n") + "\n" + codexTermBlock(); out = text + st.codex.appended; }
-      if (codexTermArgs(out)[0] !== TERM) throw new Error("Codex config validation failed; nothing written");
+      if (span) out = text.slice(0, span.start) + codexTermBlock(termCommand) + (span.end < text.length ? "\n" : "") + text.slice(span.end);
+      else { st.codex.appended = (text.endsWith("\n") || !text ? "" : "\n") + "\n" + codexTermBlock(termCommand); out = text + st.codex.appended; }
+      if (!matchesTerm(codexTerm(out), termCommand)) throw new Error("Codex config validation failed; nothing written");
       write(CODEX_TOML, out);
       st.codex.termAdded = true;
       save();
@@ -201,7 +214,7 @@ function uninstall() {
   if (existsSync(P.claudeJson)) {
     const cj = readJson(P.claudeJson, {});
     const cur = cj.mcpServers?.fastterm;
-    if (cur && String(cur.args?.[0] ?? "").replace(/\\/g, "/") === TERM) {
+    if (matchesTerm(cur, st.term.command)) {
       if (st.term.prev === null) delete cj.mcpServers.fastterm; else cj.mcpServers.fastterm = st.term.prev;
       write(P.claudeJson, JSON.stringify(cj, null, 2));
       log(st.term.prev === null ? 'removed MCP server "fastterm"' : 'restored the previous "fastterm" entry');
@@ -228,7 +241,7 @@ function uninstall() {
   if (st.codex?.termAdded && existsSync(CODEX_TOML)) {
     const text = readFileSync(CODEX_TOML, "utf8");
     const span = codexTermSpan(text);
-    if (!span || codexTermArgs(text)[0] !== TERM) log('Codex: "fastterm" was changed since install; left as is');
+    if (!span || !matchesTerm(codexTerm(text), st.term.command)) log('Codex: "fastterm" was changed since install; left as is');
     else {
       let out: string;
       if (st.codex.termPrev !== null) out = text.slice(0, span.start) + st.codex.termPrev + text.slice(span.end).replace(/^\n/, "");
@@ -252,8 +265,8 @@ function status() {
   const cj = readJson(P.claudeJson, {});
   console.log(`root:      ${ROOT}`);
   console.log(`installed: ${existsSync(P.state) ? "yes" : "no"}`);
-  console.log(`term:      ${cj.mcpServers?.fastterm ? JSON.stringify(cj.mcpServers.fastterm.args) : "not registered"}`);
-  console.log(`codex:     ${existsSync(CODEX_TOML) && codexTermSpan(readText(CODEX_TOML)) ? JSON.stringify(codexTermArgs(readText(CODEX_TOML))) : "term not registered"}`);
+  console.log(`term:      ${cj.mcpServers?.fastterm?.command ?? "not registered"}`);
+  console.log(`codex:     ${existsSync(CODEX_TOML) ? (codexTerm(readText(CODEX_TOML))?.command ?? "term not registered") : "term not registered"}`);
   for (const t of ["bun", "git", "rg", "pwsh", "rtk"]) console.log(`${t.padEnd(10)} ${Bun.which(t) ?? "missing"}`);
 }
 

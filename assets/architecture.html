@@ -1,0 +1,89 @@
+<!doctype html>
+<!--
+  Source of the README architecture diagram. Render (Windows, Edge headless), from the repo root:
+    msedge --headless=new --hide-scrollbars --force-device-scale-factor=2 --window-size=1000,484 ^
+      --screenshot=assets\architecture.png "file:///%CD%/assets/architecture.html"
+  Same palette as the cover; solid colors only, nothing smaller than 13px.
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>FastTerm 架构</title>
+<style>
+  :root {
+    --ink: #24221e; --muted: #625f58; --faint: #8f8a80;
+    --gold: #e8b23e; --gold-soft: #fdf4dc; --gold-ink: #9a7024;
+    --line: #ece5d4; --box: #fffcf4; --arrow: #b99146;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1000px; height: 484px; overflow: hidden; background: #fff; }
+  body { position: relative; color: var(--ink); font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+  .abs { position: absolute; }
+  .card { background: #fff; border: 1.5px solid var(--line); border-radius: 14px; }
+  .group { background: var(--box); border: 1.5px solid #f0e2bd; border-radius: 18px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px 5px 10px; border-radius: 999px;
+    background: var(--gold-soft); color: var(--gold-ink); font: 700 14px/1 "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  }
+  .pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--gold); }
+  .tag { display: inline-block; margin-top: 6px; padding: 3px 8px; border-radius: 6px; background: var(--gold-soft); color: var(--gold-ink); font: 600 13px/1.2 "Cascadia Code", monospace; }
+  h3 { font-size: 17px; font-weight: 700; line-height: 1.25; }
+  p { font-size: 14px; line-height: 1.55; color: var(--muted); }
+  .row { left: 48px; width: 544px; height: 74px; display: flex; align-items: center; padding: 0 18px; gap: 18px; }
+  .row .l { width: 192px; flex: none; }
+  .row .r { flex: 1; border-left: 1.5px solid var(--line); padding-left: 16px; }
+  code { font: 600 13px "Cascadia Code", monospace; color: var(--ink); }
+  .label { font: 600 13px/1 "Cascadia Code", "Microsoft YaHei UI", monospace; color: var(--gold-ink); background: #fff; padding: 4px 8px; border-radius: 6px; border: 1.5px solid #f0e2bd; white-space: nowrap; }
+</style>
+</head>
+<body>
+  <svg class="abs" style="left:0;top:0" width="1000" height="484" viewBox="0 0 1000 484">
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#b99146"/>
+      </marker>
+    </defs>
+    <g fill="none" stroke="#b99146" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M444 84 V104 Q444 116 432 116 H330 Q318 116 318 128 V146" marker-end="url(#a)"/>
+      <path d="M556 84 V104 Q556 116 568 116 H796 Q808 116 808 128 V146" marker-end="url(#a)"/>
+      <path d="M808 322 V366" stroke-dasharray="6 6" marker-end="url(#a)"/>
+    </g>
+  </svg>
+
+  <div class="abs card" style="left:380px; top:18px; width:240px; height:66px; text-align:center; padding-top:11px">
+    <h3>Claude Code / Codex</h3>
+    <p style="margin-top:2px">发起工具调用</p>
+  </div>
+  <div class="abs label" style="left:338px; top:105px">run · grep · glob</div>
+  <div class="abs label" style="left:584px; top:105px">initialize · tools/list</div>
+
+  <div class="abs group" style="left:28px; top:150px; width:584px; height:316px"></div>
+  <div class="abs pill" style="left:48px; top:166px"><i></i>fastterm MCP 服务器 · Rust</div>
+  <div class="abs card row" style="top:204px">
+    <div class="l"><h3>常驻主 shell</h3><span class="tag">Git Bash · PowerShell</span></div>
+    <div class="r"><p><code>cd</code>、变量和函数跨调用保留</p><p>Bash 经 socket 收命令，空闲后约 0.8 ms</p></div>
+  </div>
+  <div class="abs card row" style="top:290px">
+    <div class="l"><h3>备用 shell 池</h3><span class="tag">并行 commands</span></div>
+    <div class="r"><p>每条批量命令领一个新 shell</p><p>后台自动补充，命令之间互不共享状态</p></div>
+  </div>
+  <div class="abs card row" style="top:376px">
+    <div class="l"><h3>ripgrep 库</h3><span class="tag">grep · glob · tree</span></div>
+    <div class="r"><p>在进程内搜索，不另开 shell</p><p>根目录相同的查询共用一次遍历</p></div>
+  </div>
+
+  <div class="abs group" style="left:644px; top:150px; width:328px; height:172px"></div>
+  <div class="abs pill" style="left:664px; top:166px"><i></i>fastboot 代理</div>
+  <div class="abs card" style="left:664px; top:204px; width:288px; height:100px; padding:14px 18px">
+    <h3>缓存的 initialize + tools/list</h3>
+    <p style="margin-top:6px">握手直接用缓存应答</p>
+    <p>回绝 <code>server/discover</code> 探测</p>
+  </div>
+  <div class="abs label" style="left:822px; top:334px">后台启动，就绪后转发</div>
+
+  <div class="abs card" style="left:644px; top:378px; width:328px; height:88px; padding:16px 18px">
+    <h3>启动慢的 MCP 服务</h3>
+    <p style="margin-top:4px">Python / Node，导入依赖就要好几秒</p>
+  </div>
+</body>
+</html>

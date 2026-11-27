@@ -231,7 +231,7 @@ def benchmark_shells(previous, current):
                 for label, client in (pair if i % 2 == 0 else pair[::-1]):
                     elapsed, body, error = client.tool("run", shell=shell, command=command, raw=True)
                     assert not error, (label, body)
-                    output.append(re.sub(r"\n?\[exit 0 · \d+ms\]$", "", body).strip())
+                    output.append(re.sub(r"\n?\[exit 0 · \d+(?:\.\d+)?ms\]$", "", body).strip())
                     if i >= 3:
                         samples[label].append(elapsed)
                 assert output[0] == output[1], (name, output)

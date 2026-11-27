@@ -11,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, mpsc},
     thread,
+    time::Duration,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -146,9 +147,27 @@ fn tool_list() -> Value {
 fn primary(kind: shell::Kind, cwd: Arc<Mutex<PathBuf>>, initial: PathBuf) -> mpsc::Sender<Request> {
     let (tx, rx) = mpsc::channel::<Request>();
     thread::spawn(move || {
+        // Start the shell before the first call, but only after the client's other MCP
+        // servers have had a moment to connect: starting shells at once slowed them all.
+        // PowerShell also compiles its command path on first use, so it runs one no-op.
+        let first = match rx.recv_timeout(Duration::from_millis(2500)) {
+            Ok(request) => Some(request),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
         let mut session = None;
+        if first.is_none() {
+            session = shell::prestart(kind);
+            if kind == shell::Kind::Pwsh && session.is_some() {
+                let _ = shell::run_primary(
+                    kind,
+                    &mut session,
+                    &json!({"command": "'warm'", "raw": true}),
+                );
+            }
+        }
         let mut primed = false;
-        for (id, args) in rx {
+        for (id, args) in first.into_iter().chain(rx) {
             let result = shell::run_primary(kind, &mut session, &args);
             if kind == shell::Kind::Bash {
                 *cwd.lock().unwrap() = session

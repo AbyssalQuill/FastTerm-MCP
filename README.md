@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/cover-dark.png">
-    <img src="assets/cover-light.png" width="100%" alt="FastTerm MCP">
-  </picture>
+  <img src="assets/cover.png" width="100%" alt="FastTerm MCP">
 </p>
 
 <p align="center">
@@ -36,27 +33,29 @@ up session start. No capability is removed: the built-in tools stay available as
 ## Benchmark
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/benchmark-dark.png">
-    <img src="assets/benchmark-light.png" width="100%" alt="FastTerm 1.0.0 benchmark">
-  </picture>
+  <img src="assets/benchmark.png" width="100%" alt="FastTerm 1.0.0 benchmark">
 </p>
 
 Measured on a Windows 11 machine with 12 logical CPUs on 27 Nov 2026; all figures are medians.
 
+<details>
+<summary><b>All numbers as text, and how to reproduce them</b></summary>
+
 ### Inside Claude Code
 
-Time from tool call to tool result in the session transcript (Claude Code 2.1.330 with claude-haiku-5-5; three built-in sessions with project settings only, six FastTerm sessions):
+Time from tool call to tool result in the session transcript (Claude Code 2.1.330 with claude-haiku-5-5; three built-in sessions with project settings only, three FastTerm sessions):
 
 | Tool call | Built-in | FastTerm 1.0.0 | Speedup |
 |---|---:|---:|---:|
-| Bash command | 252 ms | **32 ms** | **7.9×** |
-| PowerShell command | 1,291 ms | **21 ms** | **61×** |
-| Grep search | 385 ms | **40 ms** | **9.6×** |
-| Glob search | 433 ms | **27 ms** | **16×** |
-| Three globs | 3 calls | **1 call, 27 ms** | |
+| Bash command | 252 ms | **22 ms** | **11×** |
+| PowerShell command | 1,291 ms | **22 ms** | **59×** |
+| Grep search | 385 ms | **37 ms** | **10×** |
+| Glob search | 433 ms | **26 ms** | **17×** |
+| Three globs | 3 calls | **1 call, 24 ms** | |
+| First Bash call in a session | 1,818 ms | **73 ms** | **25×** |
+| First PowerShell call in a session | 2,549 ms | **30 ms** | **85×** |
 
-The shell itself takes 239–268 ms per built-in Bash call and 1,254–1,325 ms per built-in PowerShell call (a new shell each time), versus 4–14 ms and about 1 ms in FastTerm's warm shells (per-session medians).
+The shell itself takes 239–268 ms per built-in Bash call and 1,254–1,325 ms per built-in PowerShell call (a new shell each time), versus 0.60–0.72 ms and 1.29–1.49 ms in FastTerm's warm shells (per-session medians).
 
 ### MCP round trip
 
@@ -64,14 +63,14 @@ Local stdio, the two servers alternated; 15 runs, 7 for project-wide searches, 5
 
 | What | Bun prototype | FastTerm 1.0.0 | Speedup |
 |---|---:|---:|---:|
-| Cold start to handshake | 311.5 ms | **39.3 ms** | **7.9×** |
-| Warm Bash command | 6.86 ms | **0.48 ms** | **14×** |
-| Warm PowerShell command | 18.09 ms | **0.83 ms** | **22×** |
-| Four Bash commands in parallel | 259.6 ms | **18.9 ms** | **14×** |
-| Grep, whole project | 409.5 ms | **182.6 ms** | **2.2×** |
-| Glob, whole project | 444.6 ms | **47.0 ms** | **9.5×** |
-| Tree, whole project | 96.6 ms | **42.6 ms** | **2.3×** |
-| Outline of one source file | 1.35 ms | **1.19 ms** | 1.1× |
+| Cold start to handshake | 330.59 ms | **42.09 ms** | **7.9×** |
+| Warm Bash command | 8.86 ms | **0.96 ms** | **9.2×** |
+| Warm PowerShell command | 23.01 ms | **1.11 ms** | **21×** |
+| Four Bash commands in parallel | 299.44 ms | **20.74 ms** | **14×** |
+| Grep, whole project | 449.69 ms | **201.84 ms** | **2.2×** |
+| Glob, whole project | 453.57 ms | **48.58 ms** | **9.3×** |
+| Tree, whole project | 103.08 ms | **47.43 ms** | **2.2×** |
+| Outline of one source file | 1.51 ms | **1.29 ms** | 1.2× |
 
 ### Large workloads
 
@@ -84,16 +83,16 @@ FastTerm 1.0.0 on the `term/stress.py` fixture (32,832 files, 250.6 MiB), 4–7 
 
 | Workload | Median | p95 |
 |---|---:|---:|
-| Four grep queries over 32,768 source files | 4.62 s | 4.74 s |
-| Four glob patterns over the same project | 246 ms | 256 ms |
-| Glob over all 32,768 source files | 241 ms | 247 ms |
-| Glob scoped to one subdirectory | 18.4 ms | 24.2 ms |
-| Grep over 122 MiB of text | 39.4 ms | 40.7 ms |
-| Directory tree over 32,832 files | 88.5 ms | 89.5 ms |
-| Grep over the ComfyUI checkout | 196 ms | 210 ms |
-| 24 hashes of 8 MiB each through Bash | 1.85 s | 2.37 s |
-| 128 independent Bash jobs in one batch | 5.06 s | 5.50 s |
-| Bash captures and clips 64 MiB of stdout | 340 ms | 362 ms |
+| Four grep queries over 32,768 source files | 4.62 s | 4.65 s |
+| Four glob patterns over the same project | 246 ms | 254 ms |
+| Glob over all 32,768 source files | 244 ms | 252 ms |
+| Glob scoped to one subdirectory | 22.0 ms | 25.2 ms |
+| Grep over 122 MiB of text | 43.2 ms | 44.9 ms |
+| Directory tree over 32,832 files | 88.6 ms | 93.7 ms |
+| Grep over the ComfyUI checkout | 192 ms | 193 ms |
+| 24 hashes of 8 MiB each through Bash | 2.41 s | 2.58 s |
+| 128 independent Bash jobs in one batch | 5.81 s | 5.87 s |
+| Bash captures and clips 64 MiB of stdout | 373 ms | 390 ms |
 
 `term/stress.py` generates 32,768 small Python files and 64 large text files
 (250.6 MiB total), then checks matches, output limits, and the digest of each
@@ -105,14 +104,18 @@ python .\term\stress.py --baseline .\term\target\release\fastterm-rust.exe --jso
 ```
 
 Pass `--candidate <exe>` to add a second build to compare against, alternating
-the two. Pass `--candidate-native-hash` with the path to `sha256sum.exe` to
-compare the same batch hashing workload through native `argv` and Bash.
+the two; the server that runs first in each round has a small edge, so swap the
+order before reading a difference. Pass `--candidate-native-hash` with the path to
+`sha256sum.exe` to compare the same batch hashing workload through native `argv` and Bash.
 
 ### Reproduce
 
-- `python .\term\bench_claude.py <repo> baseline` and `python .\term\bench_claude.py <repo> fastterm` (Inside Claude Code table; start it from PowerShell or cmd).
+- `python .\term\bench_claude.py <repo> baseline` and `python .\term\bench_claude.py <repo> fastterm` (Inside Claude Code).
 - `python .\term\verify.py --benchmark <ComfyUI root>` (MCP round trip; needs Bun for the prototype).
 - `term/stress.py` (large workloads).
+- The images are drawn from `assets/cover.html` and `assets/benchmark.html` with Edge headless.
+
+</details>
 
 ## Quick start
 
@@ -168,7 +171,12 @@ flowchart LR
 ```
 
 **Warm shells.** Each built-in shell call starts a new shell (Git Bash plus a profile snapshot, or
-PowerShell). FastTerm reuses warm shells, so the shell side drops to a few milliseconds.
+PowerShell). FastTerm starts Bash and PowerShell a few seconds after launch, once the client's other
+MCP servers have connected, and reuses them, so even the first call in a session usually finds a
+warm shell and the shell side drops to about a millisecond. Bash takes its
+commands over a loopback socket rather than a pipe: on Windows, Bash polls an idle pipe with growing
+sleeps, so a command sent after a pause used to wait 8–11 ms before Bash noticed it. Set
+`TERM_BASH_SOCKET=0` to use the pipe instead.
 
 **No permission step.** Built-in Grep and Glob pay a ~150–270 ms permission step on every call.
 MCP tools don't, and FastTerm can batch several searches into one call.
@@ -179,7 +187,7 @@ backend is up, its fresh tool list refreshes the cache; if it changed, the clien
 `notifications/tools/list_changed`. It declines the `server/discover` probe that newer clients send
 first, so they fall back to the cached `initialize` at once. Run `bun fastboot/fbctl.ts warm` to
 build the caches ahead of the first start. See [`fastboot/README.md`](fastboot/README.md). On the
-test machine, all 12 MCP servers were connected 3.2 s into a session, down from 28.6 s before any of
+test machine, all 12 MCP servers were connected 3.3 s into a session, down from 28.6 s before any of
 these changes.
 
 ## Install switches
@@ -231,7 +239,7 @@ Restores every value the installer changed (verified byte-for-byte by `setup/san
 | `term/stress.py` | Large-workload benchmark. |
 | `term/server.ts` and older test scripts | The Bun prototype and its benchmark helpers. |
 | `fastboot/fastboot.ts`, `fastboot/fbctl.ts` | The proxy and its CLI (`list`, `wrap`, `unwrap`, `warm`). |
-| `assets/` | README cover and benchmark panel (light and dark PNGs) and their HTML sources. |
+| `assets/` | README cover and benchmark image (PNG) and their HTML sources. |
 
 </details>
 
@@ -242,11 +250,6 @@ Restores every value the installer changed (verified byte-for-byte by `setup/san
 - Batch items in `run.commands` start in the primary shell's cwd but don't share its state.
 - Like any MCP server, its tools are not subject to Claude Code's per-path permission rules, and in
   Codex they run outside Codex's sandbox. Keep the built-in shell for sandbox-dependent work.
-- Each shell starts on its first use, so the first Bash and PowerShell calls in a session take
-  longer (about 0.4 s and 1 s inside Claude Code); later calls reuse the warm shell.
-- Start Claude Code or Codex from PowerShell, cmd, or the desktop apps. If FastTerm is started
-  from inside a Git Bash session, its warm Bash commands take about 40 ms instead of under 1 ms;
-  PowerShell commands are not affected.
 
 ## License
 

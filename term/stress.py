@@ -20,7 +20,7 @@ BULK_FILES = 64
 BULK_BODY = b"alpha 0123456789 gamma beta delta epsilon zeta eta\n" * 40_000
 FORMAT = 1
 SOURCE_LINE = b"    normal_value = index + 1337  # alpha beta gamma\n"
-STATUS = re.compile(r"\[exit 0 · \d+ms\]")
+STATUS = re.compile(r"\[exit 0 · \d+(?:\.\d+)?ms\]")
 FOOTER = re.compile(r"\[(\d+) (?:files|lines) · \d+ms\]$")
 NOTICE = re.compile(r"\[\d+ more;")
 

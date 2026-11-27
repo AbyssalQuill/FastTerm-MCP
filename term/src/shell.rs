@@ -8,6 +8,7 @@ use std::{
     collections::{HashMap, VecDeque},
     env,
     io::{self, BufRead, Read, Write},
+    net::{Ipv4Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{self, Child, ChildStdin, Command, ExitStatus, Stdio},
     sync::{
@@ -238,14 +239,105 @@ fn output_pipe(kind: Kind) -> io::Result<(io::PipeReader, io::PipeWriter)> {
 
 // Define the completion function once. The user's eval remains at top level so
 // Bash declarations, functions, and working-directory changes persist.
+// Only unusual MSYS paths (such as /tmp) need `pwd -W`: its command substitution
+// forks, which costs about 40 ms, so it runs once per directory. A PWD inherited
+// in Windows form (C:/...) is already native.
 const BASH_REPORT: &str = r#"__fastterm_report() {
     local __ft_cwd=$PWD
-    if [[ ${OSTYPE-} == msys* || ${OSTYPE-} == cygwin* ]] && [[ $__ft_cwd != /[a-zA-Z] && $__ft_cwd != /[a-zA-Z]/* && $__ft_cwd != //* ]]; then
-        __ft_cwd=$(builtin pwd -W)
+    if [[ ${OSTYPE-} == msys* || ${OSTYPE-} == cygwin* ]]; then
+        case $__ft_cwd in
+            /[a-zA-Z] | /[a-zA-Z]/* | //* | [a-zA-Z]:/*) ;;
+            *)
+                if [[ $__ft_cwd != "${__ft_pwd_key-}" ]]; then
+                    __ft_pwd_key=$__ft_cwd
+                    __ft_pwd_win=$(builtin pwd -W)
+                fi
+                __ft_cwd=$__ft_pwd_win ;;
+        esac
     fi
     builtin printf '\n%s%s_%s__FT_END\n' "$2" "$1" "$__ft_cwd"
 }
 "#;
+
+// Bash on Windows waits for pipe input by polling with growing sleeps, so a
+// command sent after an idle spell sat unread for 8-11 ms. On a loopback socket
+// it wakes at once. Each job arrives as `marker NUL command NUL`; the one-pass
+// loop keeps a stray `break` or `continue` in the command away from this loop,
+// and the command's stdin is /dev/null instead of the control channel.
+const BASH_LOOP: &str = r#"while IFS= builtin read -r -d '' -u "$__ft_fd" __ft_mark && IFS= builtin read -r -d '' -u "$__ft_fd" __ft_cmd; do
+    for __ft_once in 1; do builtin eval -- "$__ft_cmd"; done </dev/null
+    __fastterm_report "$?" "$__ft_mark"
+done"#;
+const BASH_PIPE_MODE: &str = "__FASTTERM_PIPE_MODE__";
+
+fn token() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    (0..2u64)
+        .map(|i| {
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_u64(i ^ u64::from(process::id()));
+            format!("{:016x}", hasher.finish())
+        })
+        .collect()
+}
+
+// Asks Bash to connect back over /dev/tcp and prove the token. Falls back to
+// stdin (the returned None) when the socket is off, refused, or not supported.
+fn bash_socket(
+    input: &mut ChildStdin,
+    rx: &mpsc::Receiver<Vec<u8>>,
+    pending: &mut Vec<u8>,
+) -> Option<TcpStream> {
+    if !cfg!(windows) || env::var_os("TERM_BASH_SOCKET").is_some_and(|v| v == "0") {
+        return None;
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
+    let port = listener.local_addr().ok()?.port();
+    listener.set_nonblocking(true).ok()?;
+    let token = token();
+    let script = format!(
+        "if {{ exec {{__ft_fd}}<>/dev/tcp/127.0.0.1/{port}; }} 2>/dev/null && builtin printf '%s\\0' {token} >&\"$__ft_fd\"; then\n{BASH_LOOP}\nelse builtin printf '%s\\n' {BASH_PIPE_MODE}; fi\n"
+    );
+    input.write_all(script.as_bytes()).ok()?;
+    let expected = format!("{token}\0");
+    let fallback = Finder::new(BASH_PIPE_MODE.as_bytes());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let mut got = vec![0; expected.len()];
+                if stream.set_nonblocking(false).is_ok()
+                    && stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .is_ok()
+                    && stream.read_exact(&mut got).is_ok()
+                    && got == expected.as_bytes()
+                    && stream.set_read_timeout(None).is_ok()
+                    && stream.set_nodelay(true).is_ok()
+                {
+                    return Some(stream);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            Err(_) => return None,
+        }
+        loop {
+            match rx.try_recv() {
+                Ok(chunk) => pending.extend(chunk),
+                Err(mpsc::TryRecvError::Empty) => break,
+                // Bash already exited; the first command reports it and restarts the shell.
+                Err(mpsc::TryRecvError::Disconnected) => return None,
+            }
+        }
+        if let Some(at) = fallback.find(pending) {
+            let end = memchr(b'\n', &pending[at..]).map_or(pending.len(), |n| at + n + 1);
+            pending.drain(at..end);
+            return None;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    None
+}
 
 fn native_cwd(path: &str) -> PathBuf {
     if cfg!(windows) {
@@ -269,6 +361,7 @@ pub struct Session {
     child: Child,
     job: Option<Job>,
     input: ChildStdin,
+    socket: Option<TcpStream>,
     rx: mpsc::Receiver<Vec<u8>>,
     kind: Kind,
     sequence: u64,
@@ -331,11 +424,11 @@ struct RunResult {
     output: String,
     code: Option<i64>,
     timed_out: bool,
-    ms: u128,
+    ms: f64,
 }
 
 impl Session {
-    fn start(kind: Kind) -> Result<Self> {
+    fn start(kind: Kind, socket: bool) -> Result<Self> {
         let mut command = match kind {
             Kind::Bash => {
                 let mut cmd = Command::new(&*BASH);
@@ -384,11 +477,6 @@ impl Session {
         // Drop the command's copy of the write ends before reading the pipe.
         drop(command);
         let mut input = child.stdin.take().unwrap();
-        if kind == Kind::Bash {
-            input
-                .write_all(BASH_REPORT.as_bytes())
-                .map_err(|e| format!("Bash initialization failed: {e}"))?;
-        }
         let (tx, rx) = mpsc::sync_channel(16);
         thread::spawn(move || {
             let mut pipe = read;
@@ -401,14 +489,27 @@ impl Session {
                 }
             }
         });
+        let mut pending = Vec::new();
+        let mut channel = None;
+        if kind == Kind::Bash {
+            input
+                .write_all(BASH_REPORT.as_bytes())
+                .map_err(|e| format!("Bash initialization failed: {e}"))?;
+            // Only the long-lived primary sits idle between calls; a single-use batch
+            // shell runs one command right away, so it skips the socket handshake.
+            if socket {
+                channel = bash_socket(&mut input, &rx, &mut pending);
+            }
+        }
         Ok(Self {
             child,
             job: Some(job),
             input,
+            socket: channel,
             rx,
             kind,
             sequence: 0,
-            pending: Vec::new(),
+            pending,
             cwd: None,
         })
     }
@@ -435,11 +536,19 @@ impl Session {
                 let cd = cwd
                     .map(|p| format!("builtin cd -- {} && ", sh_quote(&p.replace('\\', "/"))))
                     .unwrap_or_default();
-                format!(
-                    "{cd}builtin eval -- {}; __fastterm_report \"$?\" {}\n",
-                    sh_quote(command),
-                    &marker[1..]
-                )
+                let body = format!("{cd}builtin eval -- {}", sh_quote(command));
+                if body.contains('\0') {
+                    return Err("The working directory contains a NUL byte.".into());
+                }
+                if self.socket.is_some() {
+                    format!("{}\0{body}\0", &marker[1..])
+                } else {
+                    // stdin carries the protocol here, so a command that reads stdin gets /dev/null.
+                    format!(
+                        "{body} </dev/null; __fastterm_report \"$?\" {}\n",
+                        &marker[1..]
+                    )
+                }
             }
             Kind::Pwsh => {
                 let encoded = STANDARD.encode(command.as_bytes());
@@ -449,9 +558,11 @@ impl Session {
                 format!("{} {cd} {encoded}\n", &marker[1..])
             }
         };
-        self.input
-            .write_all(line.as_bytes())
-            .map_err(|e| format!("Shell input failed: {e}"))?;
+        match self.socket.as_mut() {
+            Some(socket) => socket.write_all(line.as_bytes()),
+            None => self.input.write_all(line.as_bytes()),
+        }
+        .map_err(|e| format!("Shell input failed: {e}"))?;
         let prefix = marker.as_bytes();
         let finder = Finder::new(prefix);
         let mut data = std::mem::take(&mut self.pending);
@@ -532,7 +643,7 @@ impl Session {
             output,
             code,
             timed_out,
-            ms: t.elapsed().as_millis(),
+            ms: t.elapsed().as_secs_f64() * 1000.0,
         })
     }
 }
@@ -551,6 +662,15 @@ impl Drop for Session {
     }
 }
 
+// Short commands finish in well under a millisecond, so show hundredths below 10 ms.
+fn ms_text(ms: f64) -> String {
+    if ms < 10.0 {
+        format!("{ms:.2}")
+    } else {
+        format!("{}", ms.round() as u64)
+    }
+}
+
 fn formatted(result: RunResult, rtk: bool, native: bool) -> (String, bool) {
     let text = result.output.trim_end();
     let status = if result.timed_out {
@@ -559,7 +679,7 @@ fn formatted(result: RunResult, rtk: bool, native: bool) -> (String, bool) {
         } else {
             "shell restarted"
         };
-        format!("[timed out; {action} · {}ms]", result.ms)
+        format!("[timed out; {action} · {}ms]", ms_text(result.ms))
     } else {
         let code = result
             .code
@@ -567,7 +687,7 @@ fn formatted(result: RunResult, rtk: bool, native: bool) -> (String, bool) {
             .unwrap_or_else(|| "?".into());
         format!(
             "[exit {code} · {}ms{}]",
-            result.ms,
+            ms_text(result.ms),
             if rtk { " · rtk" } else { "" }
         )
     };
@@ -585,6 +705,11 @@ fn timeout(args: &Value) -> Duration {
     Duration::from_millis(number(args, "timeout_ms", 120_000).min(86_400_000) as u64)
 }
 
+// Start a primary shell ahead of its first command (the server does this at launch).
+pub fn prestart(kind: Kind) -> Option<Session> {
+    Session::start(kind, true).ok()
+}
+
 pub fn run_primary(
     kind: Kind,
     session: &mut Option<Session>,
@@ -593,7 +718,7 @@ pub fn run_primary(
     let cmd = string(args, "command")?;
     if session.as_mut().is_none_or(|s| !s.alive()) || flag(args, "restart") {
         drop(session.take());
-        *session = Some(Session::start(kind)?);
+        *session = Some(Session::start(kind, true)?);
     }
     let condensed = rewrite(cmd, kind, flag(args, "raw"));
     let r = session.as_mut().unwrap().run(
@@ -626,7 +751,7 @@ impl Pool {
                 if self.clean.lock().unwrap().len() >= self.size.load(Ordering::Relaxed) {
                     break;
                 }
-                let Ok(session) = Session::start(self.kind) else {
+                let Ok(session) = Session::start(self.kind, false) else {
                     break;
                 };
                 self.clean.lock().unwrap().push(session);
@@ -636,7 +761,7 @@ impl Pool {
 
     fn take(&'static self) -> Result<Session> {
         let spare = self.clean.lock().unwrap().pop();
-        spare.map_or_else(|| Session::start(self.kind), Ok)
+        spare.map_or_else(|| Session::start(self.kind, false), Ok)
     }
 
     fn prepare(&'static self, demand: usize) {
@@ -865,7 +990,7 @@ fn run_native(cwd: &Path, item: &Value, timeout: Duration, limit: usize) -> Resu
         output: output.finish(),
         code,
         timed_out,
-        ms: t.elapsed().as_millis(),
+        ms: t.elapsed().as_secs_f64() * 1000.0,
     })
 }
 

@@ -1,10 +1,10 @@
 <!doctype html>
 <!--
-  Source of the README benchmark panel. Render (Windows, Edge headless), from the repo root:
-    msedge --headless=new --hide-scrollbars --force-device-scale-factor=2 --window-size=1280,640 ^
-      --virtual-time-budget=1500 --screenshot=assets\benchmark-light.png "file:///%CD%/assets/benchmark.html"
-    msedge ... --screenshot=assets\benchmark-dark.png "file:///%CD%/assets/benchmark.html?dark"
-  Numbers: term/bench_claude.py (inside Claude Code) and term/verify.py --benchmark (MCP round trip).
+  Source of the README benchmark image (light, one long image). Render (Windows, Edge headless), from the repo root:
+    msedge --headless=new --hide-scrollbars --force-device-scale-factor=2 --window-size=1000,4000 ^
+      --screenshot=assets\benchmark.png "file:///%CD%/assets/benchmark.html"     (then crop the empty tail)
+  Numbers: term/bench_claude.py (inside Claude Code), term/verify.py --benchmark (MCP round trip),
+  term/stress.py (large workloads). Kept crisp: solid colors, no blur, nothing smaller than 14px.
 -->
 <html>
 <head>
@@ -12,144 +12,280 @@
 <title>FastTerm MCP benchmark</title>
 <style>
   :root {
-    --bg: #ffffff;
-    --card: #fbfaf7;
-    --edge: #ece8dd;
-    --ink: #15161a;
-    --muted: #63666e;
-    --faint: #9a9da5;
-    --before: #d9d5cc;
-    --after: #c49a45;
-    --track: #f1eee7;
-    --pill-bg: #fbf3dc;
-    --pill-ink: #9b7834;
-    --dot: #ece6d6;
-  }
-  :root.dark {
-    --bg: #030303;
-    --card: #0c0c0d;
-    --edge: #1f1f22;
-    --ink: #f6f2e8;
-    --muted: #a8a59c;
-    --faint: #6f6d67;
-    --before: #4a4843;
-    --after: #fbe7a6;
-    --track: #161617;
-    --pill-bg: rgba(250, 230, 166, .10);
-    --pill-ink: #fbe7a6;
-    --dot: #161617;
+    --ink: #24221e; --muted: #625f58; --faint: #8f8a80;
+    --gold: #e8b23e; --gold-soft: #fdf4dc; --gold-ink: #9a7024;
+    --line: #ece5d4; --before: #e6e1d6; --card: #fffdf8;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { width: 1280px; height: 640px; overflow: hidden; background: var(--bg); }
-  body {
-    position: relative; padding: 44px 56px 0;
-    font-family: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", sans-serif;
-    color: var(--ink); -webkit-font-smoothing: antialiased;
+  html, body { width: 1000px; background: #fff; }
+  body { color: var(--ink); font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+  main { padding: 48px 52px 40px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 9px; padding: 7px 14px 7px 12px; border-radius: 999px;
+    background: var(--gold-soft); color: var(--gold-ink); font: 600 14px/1 "Cascadia Code", monospace; letter-spacing: .1em;
   }
-  .dots {
-    position: absolute; inset: 0; z-index: 0;
-    background-image: radial-gradient(var(--dot) 1.2px, transparent 1.4px); background-size: 22px 22px;
-    -webkit-mask-image: radial-gradient(ellipse 60% 70% at 85% 0%, #000 10%, transparent 70%);
-  }
-  header, main, footer { position: relative; z-index: 1; }
-  header { display: flex; align-items: flex-end; justify-content: space-between; }
-  .eyebrow {
-    display: inline-flex; align-items: center; gap: 10px; padding: 6px 14px 6px 12px; border-radius: 999px;
-    background: var(--pill-bg); color: var(--pill-ink);
-    font: 600 12px/1 "Cascadia Code", "Cascadia Mono", monospace; letter-spacing: .16em;
-  }
-  .node {
-    width: 8px; height: 8px; border-radius: 50%;
-    background: radial-gradient(circle at 50% 45%, #fff9d6 0%, #fbe7a6 38%, #ead093 78%, #c9a04f 100%);
-    box-shadow: 0 0 0 1px #dcb86a, 0 0 8px rgba(236, 200, 120, .6);
-  }
-  :root.dark .node { box-shadow: 0 0 0 1px rgba(255, 249, 214, .55) inset, 0 0 10px rgba(250, 226, 160, .55); }
-  h1 { margin-top: 14px; font-size: 34px; line-height: 1.1; font-weight: 650; letter-spacing: -.02em; }
-  .legend { display: flex; gap: 22px; font-size: 14px; color: var(--muted); padding-bottom: 4px; }
+  .pill i { width: 9px; height: 9px; border-radius: 50%; background: var(--gold); }
+  h1 { margin-top: 16px; font: 700 40px/1.15 "Segoe UI Variable Display", "Segoe UI", sans-serif; letter-spacing: -.02em; }
+  .lead { margin-top: 10px; font-size: 18px; line-height: 1.5; color: var(--muted); }
+  .legend { margin-top: 14px; display: flex; gap: 22px; font-size: 15px; color: var(--muted); }
   .legend span { display: inline-flex; align-items: center; gap: 8px; }
-  .legend i { width: 16px; height: 8px; border-radius: 0 4px 4px 0; }
-  .legend .b { background: var(--before); }
-  .legend .a { background: var(--after); }
+  .legend i { width: 22px; height: 9px; border-radius: 0 5px 5px 0; }
 
-  main { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 26px; }
-  .card { background: var(--card); border: 1px solid var(--edge); border-radius: 16px; padding: 22px 26px 18px; height: 420px; }
-  .card h2 { font-size: 17px; font-weight: 650; letter-spacing: -.005em; }
-  .card p.note { margin-top: 4px; font-size: 13px; color: var(--muted); }
-  .rows { margin-top: 14px; display: flex; flex-direction: column; }
-  .row { display: grid; grid-template-columns: 1fr 64px; column-gap: 14px; align-items: center; }
-  .row + .row { border-top: 1px solid var(--edge); }
-  .label { display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; }
-  .label b { font-weight: 600; }
-  .label small { font: 500 12.5px/1 "Cascadia Code", monospace; color: var(--muted); letter-spacing: .01em; }
-  .label small em { font-style: normal; color: var(--ink); font-weight: 600; }
-  .bars { display: flex; flex-direction: column; gap: 2px; margin-top: 7px; }
-  .bar { height: 7px; border-radius: 0 4px 4px 0; }
-  .bar.b { background: var(--before); }
-  .bar.a { background: var(--after); min-width: 3px; }
-  :root.dark .bar.a { box-shadow: 0 0 8px rgba(250, 226, 160, .35); }
-  .x { text-align: right; font-size: 22px; font-weight: 650; letter-spacing: -.02em; line-height: 1; }
-  .x span { font-size: 15px; font-weight: 500; color: var(--muted); margin-left: 1px; }
-  footer { margin-top: 16px; font: 400 12px/1.5 "Cascadia Code", monospace; color: var(--faint); letter-spacing: .01em; }
+  .hero { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 26px; }
+  .hero div { border: 1.5px solid var(--line); border-radius: 16px; padding: 18px 20px 16px; background: var(--card); }
+  .hero b { display: block; font: 700 44px/1 "Segoe UI Variable Display", "Segoe UI", sans-serif; letter-spacing: -.02em; }
+  .hero b small { font-size: 24px; color: var(--gold-ink); margin-left: 2px; }
+  .hero .t { display: block; margin-top: 8px; font-size: 17px; font-weight: 600; }
+  .hero .v { display: block; margin-top: 3px; font-size: 15px; color: var(--muted); }
+
+  h2 { margin-top: 38px; font: 700 25px/1.2 "Segoe UI Variable Display", "Segoe UI", sans-serif; letter-spacing: -.01em; }
+  .note { margin-top: 5px; font-size: 16px; color: var(--muted); }
+  .card { margin-top: 14px; border: 1.5px solid var(--line); border-radius: 16px; padding: 4px 22px; background: #fff; }
+  .row { display: grid; grid-template-columns: 1fr 86px; column-gap: 18px; align-items: center; padding: 13px 0; }
+  .row + .row { border-top: 1.5px solid #f3eee3; }
+  .label { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
+  .label b { font-size: 17px; font-weight: 600; }
+  .label span { font: 500 15.5px/1 "Cascadia Code", monospace; color: var(--muted); white-space: nowrap; }
+  .label span em { font-style: normal; color: var(--ink); font-weight: 700; }
+  .bars { margin-top: 9px; display: flex; flex-direction: column; gap: 3px; }
+  .bars i { display: block; height: 9px; border-radius: 0 5px 5px 0; }
+  .bars .b { background: var(--before); }
+  .bars .a { background: var(--gold); min-width: 4px; }
+  .x { text-align: right; font: 700 26px/1 "Segoe UI Variable Display", "Segoe UI", sans-serif; letter-spacing: -.02em; }
+  .x small { font-size: 17px; color: var(--muted); font-weight: 600; margin-left: 1px; }
+
+  .grid { margin-top: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
+  .cell { border: 1.5px solid var(--line); border-radius: 14px; padding: 13px 16px; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .cell span { font-size: 16px; }
+  .cell b { font: 700 18px/1 "Cascadia Code", monospace; white-space: nowrap; }
+  .cell b small { font-size: 14px; color: var(--faint); font-weight: 500; margin-left: 6px; }
+  footer { margin-top: 30px; padding-top: 16px; border-top: 1.5px solid var(--line); font-size: 14.5px; line-height: 1.6; color: var(--muted); }
+  footer code { font: 500 14px "Cascadia Code", monospace; color: var(--ink); }
 </style>
 </head>
 <body>
-  <div class="dots"></div>
-  <header>
-    <div>
-      <div class="eyebrow"><i class="node"></i>BENCHMARK · FASTTERM 1.0.0</div>
-      <h1>Median time per call, lower is faster</h1>
-    </div>
-    <div class="legend"><span><i class="b"></i>Before</span><span><i class="a"></i>FastTerm 1.0.0</span></div>
-  </header>
-  <main>
-    <section class="card">
-      <h2>Inside Claude Code</h2>
-      <p class="note">Built-in tool → FastTerm tool, from tool call to result</p>
-      <div class="rows" id="claude"></div>
-    </section>
-    <section class="card">
-      <h2>MCP round trip</h2>
-      <p class="note">Previous Bun prototype → Rust 1.0.0, over local stdio</p>
-      <div class="rows" id="mcp"></div>
-    </section>
-  </main>
-  <footer>
-    Windows 11, 12 logical CPUs · 27 Nov 2026 · Claude Code 2.1.330 (claude-haiku-5-5), 3 built-in and 6 FastTerm sessions ·
-    stdio: servers alternated, 15 runs (7 for project-wide searches) · ComfyUI checkout · bars scaled per row
-  </footer>
-  <script>
-    if (location.search.includes("dark")) document.documentElement.classList.add("dark");
-    const data = {
-      claude: [
-        ["Bash command", 252, 32],
-        ["PowerShell command", 1291, 21],
-        ["Grep search", 385, 40],
-        ["Glob search", 433, 27],
-      ],
-      mcp: [
-        ["Cold start to handshake", 311.5, 39.3],
-        ["Warm Bash command", 6.86, 0.48],
-        ["Warm PowerShell command", 18.09, 0.83],
-        ["4 Bash commands in parallel", 259.6, 18.9],
-        ["Glob, whole project", 444.6, 47.0],
-        ["Grep, whole project", 409.5, 182.6],
-      ],
-    };
-    const ms = (v) => (v >= 100 ? Math.round(v).toLocaleString("en-US") : v >= 10 ? v.toFixed(0) : v.toFixed(v >= 1 ? 1 : 2)) + " ms";
-    const times = (r) => (r >= 10 ? Math.round(r) : r.toFixed(1));
-    for (const [id, rows] of Object.entries(data)) {
-      const host = document.getElementById(id);
-      const height = (id === "claude" ? 316 : 316) / rows.length;
-      for (const [name, before, after] of rows) {
-        const row = document.createElement("div");
-        row.className = "row";
-        row.style.height = height + "px";
-        row.innerHTML = `<div><div class="label"><b>${name}</b><small>${ms(before)} → <em>${ms(after)}</em></small></div>
-          <div class="bars"><div class="bar b" style="width:100%"></div><div class="bar a" style="width:${(after / before * 100).toFixed(2)}%"></div></div></div>
-          <div class="x">${times(before / after)}<span>×</span></div>`;
-        host.appendChild(row);
-      }
-    }
-  </script>
+<main>
+  <div class="pill"><i></i>BENCHMARK · FASTTERM 1.0.0</div>
+  <h1>Median time per call, lower is faster</h1>
+  <p class="lead" id="lead"></p>
+  <div class="legend"><span><i style="background:var(--before)"></i>Before</span><span><i style="background:var(--gold)"></i>FastTerm 1.0.0</span></div>
+  <div class="hero" id="hero"></div>
+  <div id="sections"></div>
+  <footer id="footer"></footer>
+</main>
+<script>
+/* DATA:BEGIN (generated from the measurement files) */
+const D = {
+ "lead": "Median per call on one Windows 11 machine (12 logical CPUs), 27 Nov 2026. Built-in tools and FastTerm were measured the same day in real Claude Code sessions.",
+ "hero": [
+  [
+   1284,
+   1.29,
+   "PowerShell, shell side",
+   "1,284 ms → 1.29 ms per command"
+  ],
+  [
+   1291.0,
+   22.0,
+   "PowerShell call in Claude Code",
+   "1,291 ms → 22 ms"
+  ],
+  [
+   433.0,
+   26.0,
+   "Glob call in Claude Code",
+   "433 ms → 26 ms"
+  ]
+ ],
+ "sections": [
+  {
+   "title": "Inside Claude Code",
+   "note": "Built-in tool → FastTerm tool, from tool call to tool result in the session transcript",
+   "rows": [
+    [
+     "Bash command",
+     252.0,
+     22.0
+    ],
+    [
+     "PowerShell command",
+     1291.0,
+     22.0
+    ],
+    [
+     "Grep search",
+     384.5,
+     37.0
+    ],
+    [
+     "Glob search",
+     433.0,
+     26.0
+    ],
+    [
+     "First Bash call in a session",
+     1818.0,
+     73.0
+    ],
+    [
+     "First PowerShell call in a session",
+     2549.0,
+     30.0
+    ]
+   ]
+  },
+  {
+   "title": "Shell side",
+   "note": "Time the shell itself spends: a new shell per built-in call, a warm one in FastTerm",
+   "rows": [
+    [
+     "Bash command",
+     243,
+     0.72
+    ],
+    [
+     "PowerShell command",
+     1284,
+     1.29
+    ]
+   ]
+  },
+  {
+   "title": "MCP round trip",
+   "note": "Previous Bun prototype → Rust 1.0.0, local stdio, the two servers alternated",
+   "rows": [
+    [
+     "Cold start to handshake",
+     330.59,
+     42.09
+    ],
+    [
+     "Warm Bash command",
+     8.86,
+     0.96
+    ],
+    [
+     "Warm PowerShell command",
+     23.01,
+     1.11
+    ],
+    [
+     "Four Bash commands in parallel",
+     299.44,
+     20.74
+    ],
+    [
+     "Glob, whole ComfyUI checkout",
+     453.57,
+     48.58
+    ],
+    [
+     "Tree, whole ComfyUI checkout",
+     103.08,
+     47.43
+    ],
+    [
+     "Grep, whole ComfyUI checkout",
+     449.69,
+     201.84
+    ]
+   ]
+  },
+  {
+   "title": "Session start",
+   "note": "Before any changes → FastTerm setup with fastboot and parallel MCP connections",
+   "rows": [
+    [
+     "All 12 MCP servers connected",
+     28600,
+     3334.0
+    ],
+    [
+     "windows MCP handshake (Python server)",
+     16400,
+     127
+    ]
+   ]
+  },
+  {
+   "title": "Large workloads",
+   "note": "FastTerm 1.0.0 alone: median and p95 on the 32,832-file, 250.6 MiB stress fixture",
+   "cells": [
+    [
+     "Four greps, 32,768 files",
+     4619.92,
+     4647.1
+    ],
+    [
+     "Four globs, same project",
+     245.81,
+     253.94
+    ],
+    [
+     "Glob, one subdirectory",
+     21.99,
+     25.16
+    ],
+    [
+     "Grep over 122 MiB",
+     43.23,
+     44.94
+    ],
+    [
+     "Tree, 32,832 files",
+     88.63,
+     93.71
+    ],
+    [
+     "Grep, ComfyUI checkout",
+     192.1,
+     193.36
+    ],
+    [
+     "24 hashes of 8 MiB (Bash)",
+     2408.32,
+     2575.95
+    ],
+    [
+     "128 Bash jobs in one batch",
+     5811.09,
+     5870.93
+    ],
+    [
+     "Bash clips 64 MiB of output",
+     372.75,
+     389.7
+    ],
+    [
+     "Short Bash command",
+     0.56,
+     0.65
+    ]
+   ]
+  }
+ ],
+ "footer": "Claude Code 2.1.330 with claude-haiku-5-5: 3 built-in sessions (project settings only) and 3 FastTerm sessions. Reproduce with <code>term/bench_claude.py</code>, <code>term/verify.py --benchmark</code>, and <code>term/stress.py</code>."
+};
+/* DATA:END */
+// Hundredths below 10 ms (FastTerm reports them), whole milliseconds above, seconds from 1 s.
+const ms = (v) => v >= 10000 ? (v / 1000).toFixed(1) + " s" : v >= 1000 ? (v / 1000).toFixed(2) + " s"
+  : (v >= 100 ? Math.round(v).toLocaleString("en-US") : v >= 10 ? v.toFixed(0) : v.toFixed(2)) + " ms";
+const times = (b, a) => { const r = b / a; return r >= 100 ? Math.round(r).toLocaleString("en-US") : r >= 10 ? r.toFixed(0) : r.toFixed(1); };
+document.getElementById("lead").textContent = D.lead;
+document.getElementById("hero").innerHTML = D.hero.map(([b, a, t, v]) =>
+  `<div><b>${times(b, a)}<small>×</small></b><span class="t">${t}</span><span class="v">${v}</span></div>`).join("");
+// FastTerm reports whole milliseconds, so 0 means under 1 ms: show "<1 ms" and a lower-bound multiple.
+const bars = (title, note, rows) => `<h2>${title}</h2><p class="note">${note}</p><div class="card">` + rows.map(([name, b, a]) => {
+  const lt = a < 1 && a === 0, aa = lt ? 1 : a;
+  return `<div class="row"><div><div class="label"><b>${name}</b><span>${ms(b)} → <em>${lt ? "&lt;1 ms" : ms(a)}</em></span></div>
+   <div class="bars"><i class="b"></i><i class="a" style="width:${Math.max(aa / b * 100, 0.6).toFixed(2)}%"></i></div></div>
+   <div class="x">${lt ? "&gt;" : ""}${times(b, aa)}<small>×</small></div></div>`;
+}).join("") + `</div>`;
+document.getElementById("sections").innerHTML = D.sections.map((s) => s.cells
+  ? `<h2>${s.title}</h2><p class="note">${s.note}</p><div class="grid">` +
+    s.cells.map(([name, p50, p95]) => `<div class="cell"><span>${name}</span><b>${ms(p50)}<small>p95 ${ms(p95)}</small></b></div>`).join("") + `</div>`
+  : bars(s.title, s.note, s.rows)).join("");
+document.getElementById("footer").innerHTML = D.footer;
+</script>
 </body>
 </html>

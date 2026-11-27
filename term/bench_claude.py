@@ -4,9 +4,6 @@
              (no user hooks, bundled ripgrep, default MCP batching)
   fastterm   mcp__fastterm__run / grep / glob with the user's settings
 
-Launch it from PowerShell or cmd, not from Git Bash: the MCP servers inherit the
-launching process tree, and a Git Bash ancestor slows FastTerm's Bash path.
-
   python term\\bench_claude.py <repo-dir> baseline
   python term\\bench_claude.py <repo-dir> fastterm
 """
@@ -59,14 +56,14 @@ def calls(transcript):
             elif part.get("type") == "tool_result" and part.get("tool_use_id") in pending:
                 start, name, args = pending.pop(part["tool_use_id"])
                 text = json.dumps(part.get("content"), ensure_ascii=False)
-                inner = re.search(r"· (\d+)ms", text)
+                inner = re.search(r"· (\d+(?:\.\d+)?)ms", text)
                 kind = KIND.get(name) or ("pwsh" if args.get("shell") == "pwsh" else "bash")
                 if kind in ("grep", "glob") and args.get("queries"):
                     kind += " batch"
                 elif kind == "bash" and args.get("commands"):
                     kind = "bash batch"
                 seconds = (stamp(entry["timestamp"]) - stamp(start)).total_seconds()
-                rows.append((kind, seconds, int(inner[1]) if inner else None, part["tool_use_id"]))
+                rows.append((kind, seconds, float(inner[1]) if inner else None, part["tool_use_id"]))
     return rows
 
 

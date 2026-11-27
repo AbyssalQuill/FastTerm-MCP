@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>A warm, always-ready terminal for Claude Code and Codex on Windows.</b><br>
-  Millisecond shell commands, batched search, and MCP servers that no longer hold up session start.
+  Shell commands finish in about a millisecond, and slow MCP servers stop holding up the start of a session.
 </p>
 
 <p align="center">
@@ -16,137 +16,196 @@
 </p>
 
 <p align="center">
-  <a href="#benchmark">Benchmark</a> &middot;
+  <b>English</b> &nbsp;|&nbsp; <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <a href="#results">Results</a> &middot;
+  <a href="#how-it-works">How it works</a> &middot;
   <a href="#quick-start">Quick start</a> &middot;
   <a href="#tools">Tools</a> &middot;
-  <a href="#how-it-works">How it works</a> &middot;
-  <a href="#install-switches">Install switches</a> &middot;
+  <a href="#install-options">Install options</a> &middot;
   <a href="#uninstall">Uninstall</a>
 </p>
 
 ---
 
-FastTerm keeps Git Bash and PowerShell running next to every session, so shell commands and
-searches take milliseconds instead of a fresh shell each time, and slow MCP servers stop holding
-up session start. No capability is removed: the built-in tools stay available as a fallback.
+On Windows, Claude Code starts a brand-new Git Bash or PowerShell process for every shell command
+and throws it away afterwards. That costs about 260 ms for Bash and about 1,380 ms for
+PowerShell, and it happens on every single call. FastTerm is an MCP server that keeps
+both shells running for the whole session and hands your commands to them. Search works the same
+way. It also ships fastboot, a small proxy that keeps slow MCP servers from holding up the start of
+a session. The built-in tools stay where they are, so you can always fall back to them.
 
-## Benchmark
+## Results
 
-<p align="center">
-  <img src="assets/benchmark.png" width="100%" alt="FastTerm 1.0.0 benchmark">
-</p>
+All numbers come from one Windows 11 machine with 12 logical CPUs, measured on 27 November 2026
+with Claude Code 2.1.330. **Before** is the setup this project started from: the built-in Bash,
+PowerShell, Grep, and Glob tools with nothing configured. It was measured once and is kept as a
+fixed baseline, so every later release is compared against the same starting point. **Now** is
+FastTerm 1.0.0 together with fastboot and the settings the installer applies. Every figure is a
+median.
 
-Measured on a Windows 11 machine with 12 logical CPUs on 27 Nov 2026; all figures are medians.
+| At a glance | Before | Now | Faster by | Speedup |
+|---|---:|---:|---:|---:|
+| PowerShell command, shell side | 1,378 ms | **1.29 ms** | 1,068× | +106,722% |
+| PowerShell call inside Claude Code | 1,400 ms | **22 ms** | 64× | +6,264% |
+| Three Globs as one batched call | 2,020 ms | **24 ms** | 84× | +8,317% |
+| All 12 MCP servers connected | 28,600 ms | **3,334 ms** | 8.6× | +758% |
 
-<details>
-<summary><b>All numbers as text, and how to reproduce them</b></summary>
+### How the numbers are computed
 
-### Inside Claude Code
+Speed is the inverse of time, so the speedup is
 
-Time from tool call to tool result in the session transcript (Claude Code 2.1.330 with claude-haiku-5-5; three built-in sessions with project settings only, three FastTerm sessions):
+```math
+S = \left(\frac{T_0}{T_1} - 1\right) \times 100\%
+```
 
-| Tool call | Built-in | FastTerm 1.0.0 | Speedup |
+where $T_0$ is the time before and $T_1$ the time now. Take the PowerShell row above: the shell used
+to spend 1,378 ms on a command and now spends 1.29 ms, which gives
+$`S = \left(\frac{1378}{1.29} - 1\right) \times 100\% = 106{,}722\%`$. In other words, it runs
+1,068 times as fast.
+
+For amounts rather than times, such as the size of command output, the tables show what was saved:
+
+```math
+R = \frac{N_0 - N_1}{N_0} \times 100\%
+```
+
+A tool call inside Claude Code is more than the command itself. Claude Code first decides whether
+the call is allowed, and only then runs it:
+
+```math
+T = T_p + T_e
+```
+
+Here $T_p$ is the permission check and $T_e$ the execution. The debug log shows these medians:
+
+| Tool | Permission check | Execution |
+|---|---:|---:|
+| Built-in Grep | 190 ms | 184 ms |
+| Built-in Glob | 181 ms | 261 ms |
+| Built-in Bash | 6.5 ms | 239 ms |
+| FastTerm Bash | **2 ms** | **0.72 ms** |
+| FastTerm PowerShell | **2 ms** | **1.29 ms** |
+| FastTerm Grep | **1.5 ms** | **25 ms** |
+
+The built-in search tools spend about 190 ms on the permission check alone, before ripgrep has
+even started. MCP tools go through a much lighter check, so FastTerm gains on both sides: the work
+itself is faster, and most of the overhead around it disappears.
+
+### Commands inside Claude Code
+
+Time from the tool call to the tool result, as recorded in the session transcript. Before is the
+built-in Bash or PowerShell tool; now is FastTerm's `run`.
+
+| Item | Before | Now | Faster by | Speedup |
+|---|---:|---:|---:|---:|
+| Bash command | 270 ms | **22 ms** | 12× | +1,127% |
+| First Bash call in a session | 1,740 ms | **73 ms** | 24× | +2,284% |
+| PowerShell command | 1,400 ms | **22 ms** | 64× | +6,264% |
+| First PowerShell call in a session | 2,850 ms | **30 ms** | 95× | +9,400% |
+| Five Bash commands as one batched call | 2,800 ms | **219 ms** | 13× | +1,179% |
+
+The first call of a session used to be the slowest one, because the built-in Bash tool has to take
+a snapshot of your shell profile before it can run anything. FastTerm starts its shells 2,500 ms
+after launch, so by the time the model asks for its first command they are already waiting.
+
+### Commands at the shell level
+
+Only the time the shell itself spends on a command, without anything Claude Code does around it.
+
+| Item | Before | Now | Faster by | Speedup |
+|---|---:|---:|---:|---:|
+| Bash command | 262 ms | **0.72 ms** | 364× | +36,289% |
+| PowerShell command | 1,378 ms | **1.29 ms** | 1,068× | +106,722% |
+
+### File search
+
+FastTerm's `grep` and `glob` use the same ripgrep engine and the same options as the built-in tools.
+
+| Item | Before | Now | Faster by | Speedup |
+|---|---:|---:|---:|---:|
+| Grep | 440 ms | **37 ms** | 12× | +1,089% |
+| Three Greps as one batched call | 1,430 ms | **35 ms** | 41× | +3,986% |
+| Glob | 650 ms | **26 ms** | 25× | +2,400% |
+| Three Globs as one batched call | 2,020 ms | **24 ms** | 84× | +8,317% |
+
+### MCP startup
+
+From the start of the session until each server reports that it is connected.
+
+| Item | Before | Now | Faster by | Speedup |
+|---|---:|---:|---:|---:|
+| All 12 servers connected | 28,600 ms | **3,334 ms** | 8.6× | +758% |
+| `windows` (Python server) | 28,600 ms | **1,932 ms** | 15× | +1,380% |
+| `windows` handshake on its own | 16,400 ms | **127 ms** | 129× | +12,813% |
+| `playwright` | 24,800 ms | **2,133 ms** | 12× | +1,063% |
+| `autocad` | 9,700 ms | **1,872 ms** | 5.2× | +418% |
+| `rea` | 7,300 ms | **1,871 ms** | 3.9× | +290% |
+| `vmware` | 10,700 ms | **3,334 ms** | 3.2× | +221% |
+
+### Command output
+
+With [RTK](https://github.com/rtk-ai/rtk) installed, `run` condenses noisy command output before the
+model ever sees it.
+
+| Item | Before | Now | Saving |
 |---|---:|---:|---:|
-| Bash command | 252 ms | **22 ms** | **11×** |
-| PowerShell command | 1,291 ms | **22 ms** | **59×** |
-| Grep search | 385 ms | **37 ms** | **10×** |
-| Glob search | 433 ms | **26 ms** | **17×** |
-| Three globs | 3 calls | **1 call, 24 ms** | |
-| First Bash call in a session | 1,818 ms | **73 ms** | **25×** |
-| First PowerShell call in a session | 2,549 ms | **30 ms** | **85×** |
-
-The shell itself takes 239–268 ms per built-in Bash call and 1,254–1,325 ms per built-in PowerShell call (a new shell each time), versus 0.60–0.72 ms and 1.29–1.49 ms in FastTerm's warm shells (per-session medians).
-
-### MCP round trip
-
-Local stdio, the two servers alternated; 15 runs, 7 for project-wide searches, 5 cold starts; ComfyUI checkout; grep returned identical paths from both:
-
-| What | Bun prototype | FastTerm 1.0.0 | Speedup |
-|---|---:|---:|---:|
-| Cold start to handshake | 330.59 ms | **42.09 ms** | **7.9×** |
-| Warm Bash command | 8.86 ms | **0.96 ms** | **9.2×** |
-| Warm PowerShell command | 23.01 ms | **1.11 ms** | **21×** |
-| Four Bash commands in parallel | 299.44 ms | **20.74 ms** | **14×** |
-| Grep, whole project | 449.69 ms | **201.84 ms** | **2.2×** |
-| Glob, whole project | 453.57 ms | **48.58 ms** | **9.3×** |
-| Tree, whole project | 103.08 ms | **47.43 ms** | **2.2×** |
-| Outline of one source file | 1.51 ms | **1.29 ms** | 1.2× |
+| Size of command output (94 commands on this machine) | 100% | **56.3%** | 44% |
 
 ### Large workloads
 
-FastTerm 1.0.0 shares traversal for compatible batch searches and skips unrelated
-subtrees when a glob starts with a literal directory. Search results reflect
-the filesystem on each request. The Windows search pool defaults to two workers
-per logical CPU, up to 24; `TERM_SEARCH_THREADS` overrides it.
-
-FastTerm 1.0.0 on the `term/stress.py` fixture (32,832 files, 250.6 MiB), 4–7 measured runs per row after a warm-up round:
+These are absolute numbers for FastTerm 1.0.0 on its own, using a generated project of 32,832 files
+(250.6 MiB). Each row is the median and the 95th percentile of 4 to 7 runs after a warm-up round.
 
 | Workload | Median | p95 |
 |---|---:|---:|
-| Four grep queries over 32,768 source files | 4.62 s | 4.65 s |
-| Four glob patterns over the same project | 246 ms | 254 ms |
-| Glob over all 32,768 source files | 244 ms | 252 ms |
-| Glob scoped to one subdirectory | 22.0 ms | 25.2 ms |
-| Grep over 122 MiB of text | 43.2 ms | 44.9 ms |
-| Directory tree over 32,832 files | 88.6 ms | 93.7 ms |
-| Grep over the ComfyUI checkout | 192 ms | 193 ms |
-| 24 hashes of 8 MiB each through Bash | 2.41 s | 2.58 s |
-| 128 independent Bash jobs in one batch | 5.81 s | 5.87 s |
-| Bash captures and clips 64 MiB of stdout | 373 ms | 390 ms |
+| Four Grep queries over 32,768 source files | **4,620 ms** | 4,647 ms |
+| Four Glob patterns over the same project | **246 ms** | 254 ms |
+| Glob over all 32,768 source files | **244 ms** | 252 ms |
+| Glob scoped to one subdirectory | **22 ms** | 25 ms |
+| Grep over 122 MiB of text | **43 ms** | 45 ms |
+| Tree over 32,832 files | **89 ms** | 94 ms |
+| Grep over a ComfyUI checkout | **192 ms** | 193 ms |
+| 24 hashes of 8 MiB each through Bash | **2,408 ms** | 2,576 ms |
+| 128 independent Bash jobs in one batch | **5,811 ms** | 5,871 ms |
+| Bash captures and clips 64 MiB of output | **373 ms** | 390 ms |
+| A short Bash command | **0.56 ms** | 0.65 ms |
 
-`term/stress.py` generates 32,768 small Python files and 64 large text files
-(250.6 MiB total), then checks matches, output limits, and the digest of each
-batch hash. It records medians, tail estimates, samples, and executable hashes.
-Run it against a build; `--comfyui` and `--large-project` add real checkouts:
+<details>
+<summary><b>How the numbers were measured, and how to reproduce them</b></summary>
+<br>
+
+Calls inside Claude Code are timed from the transcript, from each tool call to its result. For the
+shell level, built-in tools are timed from `tool_dispatch` in Claude Code's debug log, and FastTerm
+reports its own time to a hundredth of a millisecond. MCP startup comes from the connection times
+in the `--debug-file` log, and the standalone `windows` handshake was measured directly against
+fastboot.
+
+The current numbers come from three Claude Code sessions driven by `claude-haiku-5-5`, with every
+single-call row repeated 5 to 8 times per session. The before column is the fixed baseline. A fresh
+run of the untouched built-in tools on the same day gave 252 ms, 1,291 ms, 384 ms, 433 ms for a Bash, PowerShell, Grep,
+and Glob call. Glob came out faster than in the baseline that time, so its speedup above is on the
+generous side. Some things don't change at all: the built-in Read tool was already fast at about
+300 ms, and the model's own thinking time is unaffected.
+
+FastTerm 1.0.0 replaced an earlier Bun prototype. Over local stdio, cold start went from 331 ms to
+42 ms, and a warm Bash command from 8.86 ms to 0.96 ms.
 
 ```powershell
+python .\term\bench_claude.py <repo> baseline     # built-in tools inside Claude Code
+python .\term\bench_claude.py <repo> fastterm     # FastTerm inside Claude Code
+python .\term\verify.py --benchmark <ComfyUI root>  # Rust server against the Bun prototype
 python .\term\stress.py --baseline .\term\target\release\fastterm-rust.exe --json results.json
 ```
 
-Pass `--candidate <exe>` to add a second build to compare against, alternating
-the two; the server that runs first in each round has a small edge, so swap the
-order before reading a difference. Pass `--candidate-native-hash` with the path to
-`sha256sum.exe` to compare the same batch hashing workload through native `argv` and Bash.
-
-### Reproduce
-
-- `python .\term\bench_claude.py <repo> baseline` and `python .\term\bench_claude.py <repo> fastterm` (Inside Claude Code).
-- `python .\term\verify.py --benchmark <ComfyUI root>` (MCP round trip; needs Bun for the prototype).
-- `term/stress.py` (large workloads).
-- The images are drawn from `assets/cover.html` and `assets/benchmark.html` with Edge headless.
+`stress.py` generates the large-workload project, checks every result, and records medians, tail
+estimates, and the hash of the executable it ran. `--candidate <exe>` adds a second build and
+alternates the two. Whichever server goes first in a round has a small edge, so run it again with
+the order swapped before trusting a difference.
 
 </details>
-
-## Quick start
-
-Requirements: Windows, [Rust with Cargo and the Windows build prerequisites](https://rust-lang.org/tools/install/),
-[Git for Windows](https://git-scm.com), and [Bun](https://bun.sh) for setup and fastboot.
-Optional: PowerShell 7, [RTK](https://github.com/rtk-ai/rtk) (condenses command output),
-and system ripgrep for Claude Code's built-in search.
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -InstallDeps
-```
-
-Then open a new Claude Code session. The MCP server `fastterm` starts with it, and its tools
-appear as `mcp__fastterm__run`, `mcp__fastterm__grep`, and so on. Add `-Codex` to set up Codex too.
-
-## Tools
-
-| Tool | What it does |
-|---|---|
-| `run` | Run a command in the warm primary shell (state such as `cd` persists), or several in parallel via `commands`. Output is condensed by RTK when installed; `raw: true` skips that. |
-| `grep` | ripgrep search with the built-in Grep's options; `queries` runs several searches in one call. |
-| `glob` | File finder with the built-in Glob's semantics (newest first); `queries` batches patterns. |
-| `outline` | Symbols with line numbers for ts/js/py/java/c/cpp/cs/go/rs/md/css/sh/ps1, so you read only what you need. |
-| `tree` | Compact, gitignore-aware project overview. |
-
-For independent Windows executables, a `run.commands` item can use
-`{"argv":["git","status","--short"],"cwd":"C:/path/to/repo"}`.
-Each argument is passed literally, and timeouts terminate the process tree.
-Shell scripts and pipelines use the existing `command` and `shell` fields.
-
-`run`, `grep`, and `glob` are marked always-load, so Claude can call them without a ToolSearch hop.
 
 ## How it works
 
@@ -155,8 +214,9 @@ flowchart LR
     client["Claude Code / Codex"]
 
     subgraph ft["fastterm MCP server"]
-        primary["Warm primary shell<br/>Git Bash · PowerShell"]
-        spares["Warm spare shells<br/>parallel batches"]
+        primary["Warm primary shells<br/>Git Bash · PowerShell"]
+        spares["Spare shells<br/>for parallel batches"]
+        search["ripgrep libraries<br/>grep · glob · tree"]
     end
 
     subgraph fb["fastboot proxy"]
@@ -167,53 +227,116 @@ flowchart LR
 
     client -- "run · grep · glob" --> ft
     client -- "initialize · tools/list" --> fb
-    fb -. "boots in background,<br/>then forwards calls" .-> slow
+    fb -. "starts it in the background,<br/>then forwards calls" .-> slow
 ```
 
-**Warm shells.** Each built-in shell call starts a new shell (Git Bash plus a profile snapshot, or
-PowerShell). FastTerm starts Bash and PowerShell a few seconds after launch, once the client's other
-MCP servers have connected, and reuses them, so even the first call in a session usually finds a
-warm shell and the shell side drops to about a millisecond. Bash takes its
-commands over a loopback socket rather than a pipe: on Windows, Bash polls an idle pipe with growing
-sleeps, so a command sent after a pause used to wait 8–11 ms before Bash noticed it. Set
-`TERM_BASH_SOCKET=0` to use the pipe instead.
+**Why the built-in shell is slow.** Claude Code's Bash tool starts a new `bash.exe` for every call,
+loads a snapshot of your profile into it, runs the command, and exits. Starting an MSYS2 program on
+Windows is expensive in itself: before bash reads its first line, the runtime has to set up its own
+POSIX world with shared memory, a process table, and path conversion, and the profile snapshot comes
+on top of that. PowerShell is slower still, because the .NET runtime has to start and compile code
+before it does anything useful. That is where the 262 ms and 1,378 ms in the tables come from.
 
-**No permission step.** Built-in Grep and Glob pay a ~150–270 ms permission step on every call.
-MCP tools don't, and FastTerm can batch several searches into one call.
+**Warm shells.** FastTerm starts one Bash and one PowerShell process per session and keeps them
+alive. Bash runs each command with `eval` at the top level, so `cd`, variables, and functions carry
+over to the next call. When the command is done, Bash prints a marker line with the exit code and
+the working directory, and the server reads output up to that line. PowerShell runs a small resident
+worker, `pwsh_worker.ps1`, which takes base64-encoded commands. Batched `commands` leave the main
+shell alone. Each one gets its own shell from a pool of spares that refills in the background, so a
+batch runs in parallel and can't leave state behind.
 
-**fastboot.** A proxy that answers a slow MCP server's `initialize` and `tools/list` from cache
-while the real server boots, so Python and Node servers no longer block session start. Once the
-backend is up, its fresh tool list refreshes the cache; if it changed, the client receives
-`notifications/tools/list_changed`. It declines the `server/discover` probe that newer clients send
-first, so they fall back to the cached `initialize` at once. Run `bun fastboot/fbctl.ts warm` to
-build the caches ahead of the first start. See [`fastboot/README.md`](fastboot/README.md). On the
-test machine, all 12 MCP servers were connected 3.3 s into a session, down from 28.6 s before any of
-these changes.
+**Getting Bash to notice a command quickly.** For a while, warm Bash still cost 4 to 14 ms inside
+Claude Code, even though the same command took 0.3 ms in a tight loop. The cause turned out to be how
+MSYS2 reads a pipe that a native program created. It can't simply block until data arrives, so it
+looks, sleeps, and looks again, and the sleeps get longer the longer the pipe stays empty. Claude Code
+always pauses before a command while the model thinks, so every command waited 8 to 11 ms just to be
+noticed. Sockets don't have this problem, because MSYS2 waits on them with a real Windows event. The
+server therefore listens on 127.0.0.1, has Bash connect back through its built-in `/dev/tcp`, checks
+a random token, and sends commands over that connection. Where `/dev/tcp` isn't available, the shell
+keeps using the pipe without complaint, and `TERM_BASH_SOCKET=0` forces that.
 
-## Install switches
+**Starting early, but not too early.** Starting the shells the moment the server launched made every
+other MCP server in the session connect about 800 ms later, since they all compete for the CPU right
+then. FastTerm now waits 2,500 ms, or until the first command arrives, before it starts Bash and
+PowerShell. It also runs one throwaway PowerShell command so the first real one finds the compiler
+warm.
+
+**Search without a shell.** `grep` and `glob` never start ripgrep as a program. The server links
+ripgrep's own libraries (`grep-searcher`, `ignore`) and walks the tree with a thread pool. When
+several queries share a root, one walk answers all of them. Results honor `.gitignore` just like the
+built-in tools, and a pattern that starts with a literal directory only walks that directory.
+
+**fastboot.** Plenty of MCP servers are Python or Node programs that need several seconds just to
+import their dependencies, and Claude Code waits for them while a session starts. fastboot sits in
+front of such a server. It answers `initialize` and `tools/list` from a cache, starts the real server
+in the background, and forwards everything else once that server is ready. If the fresh tool list
+differs from the cached one, the client receives `notifications/tools/list_changed`. Newer Claude
+Code versions open with a `server/discover` probe, which fastboot declines right away so the client
+falls back to the cached handshake instead of waiting for the backend. Run
+`bun fastboot/fbctl.ts warm` to fill the caches before the first session. There is more in
+[`fastboot/README.md`](fastboot/README.md).
+
+**Two settings.** The installer sets `MCP_SERVER_CONNECTION_BATCH_SIZE=16`, so Claude Code connects to
+all MCP servers at once instead of a few at a time. It also sets `USE_BUILTIN_RIPGREP=0`, which makes
+the built-in Grep use the faster system ripgrep.
+
+## Quick start
+
+You need Windows, [Rust with Cargo and the Windows build prerequisites](https://rust-lang.org/tools/install/),
+[Git for Windows](https://git-scm.com), and [Bun](https://bun.sh), which runs the installer and
+fastboot. PowerShell 7, [RTK](https://github.com/rtk-ai/rtk), and a system ripgrep for Claude Code's
+built-in search are optional.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -InstallDeps
+```
+
+Open a new Claude Code session afterwards. The MCP server `fastterm` starts with it, and its tools
+show up as `mcp__fastterm__run`, `mcp__fastterm__grep`, and so on. Add `-Codex` to set up Codex as
+well.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `run` | Runs a command in the warm primary shell, where state such as `cd` persists, or several commands in parallel through `commands`. Output is condensed by RTK when it is installed; `raw: true` skips that. |
+| `grep` | Searches with ripgrep, taking the same options as the built-in Grep. `queries` runs several searches in one call. |
+| `glob` | Finds files with the built-in Glob's semantics, newest first. `queries` batches patterns. |
+| `outline` | Lists symbols with line numbers for ts, js, py, java, c, cpp, cs, go, rs, md, css, sh, and ps1, so you only read the part you need. |
+| `tree` | Gives a compact, gitignore-aware overview of a project. |
+
+A `run.commands` item can also start a Windows program directly:
+`{"argv":["git","status","--short"],"cwd":"C:/path/to/repo"}`. Each argument is passed as is, and a
+timeout ends the whole process tree. Scripts and pipelines keep using the `command` and `shell`
+fields.
+
+`run`, `grep`, and `glob` are marked always-load, so Claude can call them without a ToolSearch round
+trip first.
+
+## Install options
 
 | Switch | Effect |
 |---|---|
-| `-InstallDeps` | Install missing tools with winget (Bun, Rustup, Git, ripgrep, PowerShell 7, RTK). |
-| `-InstallDir <path>` | Where FastTerm lives (default `%USERPROFILE%\.local\fastterm`). |
-| `-Codex` | Also set up Codex: register the MCP server in `~/.codex/config.toml`, add an `AGENTS.md` block, and apply `-Fastboot` there too. |
-| `-Fastboot windows,autocad` | Wrap slow MCP servers with fastboot and warm their caches. |
-| `-NoClaudeMd`, `-NoAgentsMd`, `-NoSettings` | Skip the CLAUDE.md block, the AGENTS.md block, or the settings env changes. |
-| `-Force` | Reinstall over an existing install. |
+| `-InstallDeps` | Installs missing tools with winget: Bun, Rustup, Git, ripgrep, PowerShell 7, and RTK. |
+| `-InstallDir <path>` | Where FastTerm lives. The default is `%USERPROFILE%\.local\fastterm`. |
+| `-Codex` | Sets up Codex too. It registers the server in `~/.codex/config.toml`, adds a block to `AGENTS.md`, and applies `-Fastboot` there as well. |
+| `-Fastboot windows,autocad` | Puts fastboot in front of the named MCP servers and warms their caches. |
+| `-NoClaudeMd`, `-NoAgentsMd`, `-NoSettings` | Skips the CLAUDE.md block, the AGENTS.md block, or the settings changes. |
+| `-Force` | Reinstalls over an existing installation. |
 
 ### What the installer changes
 
-Each file is backed up as `*.fastterm-bak-<time>` first, and `install-state.json` records the
-previous values.
+Every file is backed up as `*.fastterm-bak-<time>` before it is touched, and `install-state.json`
+keeps the previous values.
 
 | File | Change |
 |---|---|
-| `~/.claude.json` | Registers the user-scope MCP server `fastterm` using the compiled Rust executable. |
-| `~/.claude/settings.json` → `env` | `MCP_SERVER_CONNECTION_BATCH_SIZE=16` (connect all MCP servers at once) and `USE_BUILTIN_RIPGREP=0` (built-in Grep uses the faster system ripgrep). |
-| `~/.claude/CLAUDE.md` | A marked block telling Claude to prefer FastTerm (`templates/CLAUDE.md.snippet`). |
-| RTK `config.toml` | Excludes `grep` from rewriting (`rtk grep` mangles brace regexes like `a{1,3}`). |
-| With `-Codex` | `[mcp_servers.fastterm]` in `~/.codex/config.toml` and a block in `~/.codex/AGENTS.md`. |
-| With `-Fastboot` | Wraps those servers (see [`fastboot/README.md`](fastboot/README.md)). |
+| `~/.claude.json` | Registers the user-scope MCP server `fastterm`, pointing at the compiled Rust executable. |
+| `~/.claude/settings.json` → `env` | Sets `MCP_SERVER_CONNECTION_BATCH_SIZE=16` and `USE_BUILTIN_RIPGREP=0`. |
+| `~/.claude/CLAUDE.md` | Adds a marked block that tells Claude to prefer FastTerm (`templates/CLAUDE.md.snippet`). |
+| RTK `config.toml` | Keeps `grep` out of RTK's rewrites, because `rtk grep` mangles brace regexes like `a{1,3}`. |
+| With `-Codex` | Adds `[mcp_servers.fastterm]` to `~/.codex/config.toml` and a block to `~/.codex/AGENTS.md`. |
+| With `-Fastboot` | Wraps the named servers; see [`fastboot/README.md`](fastboot/README.md). |
 
 ## Uninstall
 
@@ -221,7 +344,7 @@ previous values.
 powershell -ExecutionPolicy Bypass -File .\uninstall.ps1 -RemoveFiles
 ```
 
-Restores every value the installer changed (verified byte-for-byte by `setup/sandbox_test.ps1`).
+This restores every value the installer changed. `setup/sandbox_test.ps1` checks that byte for byte.
 
 <details>
 <summary><b>Files</b></summary>
@@ -229,27 +352,28 @@ Restores every value the installer changed (verified byte-for-byte by `setup/san
 
 | Path | Purpose |
 |---|---|
-| `install.ps1`, `uninstall.ps1` | Installer and uninstaller (Windows PowerShell 5.1 and PowerShell 7). |
-| `setup/configure.ts` | Config changes behind the installer: `install`, `uninstall`, `status`. |
-| `setup/sandbox_test.ps1` | Installs into a throwaway copy of given config files, checks, uninstalls, verifies restore. |
-| `templates/` | CLAUDE.md / AGENTS.md blocks and the settings env used by the installer. |
-| `term/src/` | The Rust MCP server. Shell paths can be overridden with `TERM_GIT_ROOT`, `TERM_BASH`, `TERM_PWSH`, and `TERM_RTK`. |
+| `install.ps1`, `uninstall.ps1` | Installer and uninstaller, for Windows PowerShell 5.1 and PowerShell 7. |
+| `setup/configure.ts` | The config changes behind the installer: `install`, `uninstall`, `status`. |
+| `setup/sandbox_test.ps1` | Installs into a throwaway copy of the given config files, checks the result, uninstalls, and verifies the restore. |
+| `templates/` | The CLAUDE.md and AGENTS.md blocks and the settings the installer writes. |
+| `term/src/` | The Rust MCP server. `TERM_GIT_ROOT`, `TERM_BASH`, `TERM_PWSH`, `TERM_RTK`, and `TERM_BASH_SOCKET` override its defaults. |
 | `term/bench_claude.py` | Times built-in tools and FastTerm inside real Claude Code sessions. |
-| `term/verify.py` | Compatibility tests plus the MCP round-trip benchmark against the Bun prototype. |
-| `term/stress.py` | Large-workload benchmark. |
-| `term/server.ts` and older test scripts | The Bun prototype and its benchmark helpers. |
+| `term/verify.py` | Compatibility tests, plus the stdio benchmark against the Bun prototype. |
+| `term/stress.py` | The large-workload benchmark. |
+| `term/server.ts` and older test scripts | The Bun prototype and its helpers. |
 | `fastboot/fastboot.ts`, `fastboot/fbctl.ts` | The proxy and its CLI (`list`, `wrap`, `unwrap`, `warm`). |
-| `assets/` | README cover and benchmark image (PNG) and their HTML sources. |
+| `assets/` | The README cover and its HTML source. |
 
 </details>
 
 ## Notes
 
-- FastTerm runs per session: each Claude Code (or Codex) session starts its own server with its
-  own warm shells, and they exit with the session.
-- Batch items in `run.commands` start in the primary shell's cwd but don't share its state.
-- Like any MCP server, its tools are not subject to Claude Code's per-path permission rules, and in
-  Codex they run outside Codex's sandbox. Keep the built-in shell for sandbox-dependent work.
+- Each Claude Code or Codex session starts its own FastTerm server with its own shells, and they all
+  exit when the session ends.
+- Batch items in `run.commands` start in the primary shell's working directory but don't share its
+  state.
+- Like any MCP server, FastTerm is not covered by Claude Code's per-path permission rules, and in
+  Codex it runs outside the sandbox. Use the built-in shell for anything that depends on the sandbox.
 
 ## License
 

@@ -27,7 +27,7 @@
 
 <a name="宣传视频"></a>
 
-https://github.com/user-attachments/assets/ea9de67e-d9dd-46a6-891b-b14be6b9d8bf
+https://github.com/user-attachments/assets/fb3ca266-c31d-4243-bf77-9fc5c01db3e6
 
 <p align="center"><sub>3 分钟宣传视频，有声音。1080p60 高清版在 <a href="https://github.com/AbyssalQuill/FastTerm-MCP/releases/tag/promo-video">Release</a> 里下载。</sub></p>
 

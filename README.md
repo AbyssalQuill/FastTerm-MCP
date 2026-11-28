@@ -243,6 +243,14 @@ Bash   → 服务器（stdout）  命令输出……
 
 </details>
 
+### 可选：搜索内容缓存
+
+　　在 Windows 上搜大项目时，最贵的一步是打开文件，因为每次打开都要经过 Defender 这类文件系统过滤驱动。在 32,768 个文件的压测项目上交替测量，原生 ripgrep 每次要 3,503 ms，FastTerm 要 1,761 ms。跑 ripgrep 的那几秒里整机 CPU 是满的，时间主要耗在这些过滤驱动上。
+
+　　设置 `TERM_SEARCH_CACHE_MB=256` 后，FastTerm 会把 256 KiB 以下的文件内容留在内存里。遍历目录时本来就能顺带拿到每个文件的大小和修改时间，只有两样都没变，才直接用内存里的内容；另外还有一个目录监听，收到变化通知就把对应文件从缓存里删掉。同一个项目再搜一次时，4 条查询从 1,923 ms 降到 92 ms，ComfyUI 仓库从 80 ms 降到 30 ms。第一次搜索和原来一样快，代价是内存：压测项目要多占大约 140 MB。
+
+　　它默认关闭，是因为有一种情况会搜到旧内容。另一个程序一直开着文件往里写的时候（比如开发服务器写日志），Windows 会延后更新目录项和变化通知，实测晚了 418 到 1,945 ms，这段时间里缓存给出的还是旧内容。要确认文件变没变只能打开它，而这和直接读一遍差不多贵，所以在用户态补不上这个缺口。用编辑器或 Claude 的 Edit 保存文件不受影响：保存完文件就关闭了，下一次搜索就能看到新内容。
+
 ## 快速开始
 
 　　需要 Windows、[Rust（含 Cargo 和 Windows 编译环境）](https://rust-lang.org/tools/install/)、[Git for Windows](https://git-scm.com)，以及用来运行安装器和 fastboot 的 [Bun](https://bun.sh)。PowerShell 7、[RTK](https://github.com/rtk-ai/rtk) 和给 Claude Code 内置搜索用的系统 ripgrep 都是可选的。
@@ -319,7 +327,7 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1 -RemoveFiles
 <tr><td align="left"><code>setup/configure.ts</code></td><td align="left">安装器背后的配置修改：<code>install</code>、<code>uninstall</code>、<code>status</code>。</td></tr>
 <tr><td align="left"><code>setup/sandbox_test.ps1</code></td><td align="left">把给定的配置文件复制一份，装进去、检查、卸载，再核对是否恢复原样。</td></tr>
 <tr><td align="left"><code>templates/</code></td><td align="left">安装器写入的 CLAUDE.md、AGENTS.md 说明和设置项。</td></tr>
-<tr><td align="left"><code>term/src/</code></td><td align="left">Rust 写的 MCP 服务器。<code>TERM_GIT_ROOT</code>、<code>TERM_BASH</code>、<code>TERM_PWSH</code>、<code>TERM_RTK</code> 和 <code>TERM_BASH_SOCKET</code> 可以覆盖默认设置。</td></tr>
+<tr><td align="left"><code>term/src/</code></td><td align="left">Rust 写的 MCP 服务器。<code>TERM_GIT_ROOT</code>、<code>TERM_BASH</code>、<code>TERM_PWSH</code>、<code>TERM_RTK</code>、<code>TERM_BASH_SOCKET</code> 和 <code>TERM_SEARCH_CACHE_MB</code> 可以覆盖默认设置。</td></tr>
 <tr><td align="left"><code>term/bench_claude.py</code></td><td align="left">在真实的 Claude Code 会话里给内置工具和 FastTerm 计时。</td></tr>
 <tr><td align="left"><code>term/verify.py</code></td><td align="left">兼容性测试，以及和 Bun 原型对比的 stdio 基准测试。</td></tr>
 <tr><td align="left"><code>term/stress.py</code></td><td align="left">大项目压测。</td></tr>

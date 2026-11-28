@@ -192,6 +192,54 @@ def verify(command):
         assert "# Heading" in body and "## Detail" in body and "Not a heading" not in body and "def load_one" in body, body
         assert "git version" in call("run", raw=False, command="git --version")
         print("Compatibility passed: all five tools, Bash/PowerShell state, UTF-8, batch isolation, timeout cleanup, search filters, and pagination.", flush=True)
+    for size in (None, "64"):
+        verify_cache(command, size)
+    print("Content cache passed, off (default) and on: every change shows up on the next search.", flush=True)
+
+
+def verify_cache(command, size):
+    """Settled files are kept in memory when the cache is on; a change must show up on the very next search."""
+    env = dict(os.environ)
+    env.pop("TERM_SEARCH_CACHE_MB", None)
+    if size:
+        env["TERM_SEARCH_CACHE_MB"] = size
+    with TemporaryDirectory(prefix="fastterm cache '") as temp, Client(command, env=env) as client:
+        client.initialize()
+        cache_dir = Path(temp)
+        settled = 1_750_000_000
+        cached_file = cache_dir / "a.txt"
+
+        def call(name, **options):
+            _, body, error = client.tool(name, **options)
+            assert not error, body
+            return body
+
+        def rewrite(text, keep_time=False):
+            cached_file.write_bytes(text.encode())
+            if keep_time:
+                os.utime(cached_file, (settled, settled))
+
+        def cached(pattern, **options):
+            return call("grep", pattern=pattern, path=temp, **options)
+
+        rewrite("fastterm_cache_old\n", keep_time=True)
+        assert "[1 files" in cached("fastterm_cache_old") and "[1 files" in cached("fastterm_cache_old")
+        rewrite("fastterm_cache_mid\n")  # same size, new time: the size/time check catches it
+        assert "[1 files" in cached("fastterm_cache_mid") and "No matches" in cached("fastterm_cache_old")
+        os.utime(cached_file, (settled, settled))
+        assert "[1 files" in cached("fastterm_cache_mid")  # stored again
+        rewrite("fastterm_cache_new\n", keep_time=True)  # same size and time: only the watcher sees it
+        sleep(0.3)
+        assert "[1 files" in cached("fastterm_cache_new") and "No matches" in cached("fastterm_cache_mid"), size
+        body = cached("fastterm_cache_new", output_mode="content")
+        assert "a.txt:1:fastterm_cache_new" in body, body
+        body = call("grep", path=temp, queries=[{"pattern": "fastterm_cache_new"}, {"pattern": "fastterm_cache_old"}])
+        assert "[1 files" in body and "No matches" in body, body
+        (cache_dir / "b.bin").write_bytes(b"fastterm_cache_new\x00")
+        os.utime(cache_dir / "b.bin", (settled, settled))
+        assert "b.bin" not in cached("fastterm_cache_new") and "b.bin" not in cached("fastterm_cache_new")
+        cached_file.unlink()
+        assert "No matches" in cached("fastterm_cache_new")
 
 
 def report(name, samples):

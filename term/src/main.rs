@@ -1,3 +1,4 @@
+mod cache;
 mod files;
 #[cfg(windows)]
 mod native_windows;

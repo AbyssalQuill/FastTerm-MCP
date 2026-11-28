@@ -205,6 +205,7 @@ def run_cases(clients, selected, rounds, save, native_hash, worker_baseline):
     for name, (tool, options, default_rounds, check) in selected.items():
         n = rounds or default_rounds
         data = {label: [] for label, _ in clients}
+        first = {}
         expected_fingerprint = None
         for trial in range(n + 1):
             order = clients if trial % 2 == 0 else clients[::-1]
@@ -221,8 +222,11 @@ def run_cases(clients, selected, rounds, save, native_hash, worker_baseline):
                     assert fingerprint == expected_fingerprint, (name, label, fingerprint)
                 if trial:
                     data[label].append(elapsed)
+                else:
+                    first[label] = elapsed  # the warm-up call, kept apart: it pays for cold caches
         result = {
-            label: {"p50_ms": round(median(samples), 2), "p95_ms": round(quantile(samples, .95), 2),
+            label: {"first_ms": round(first[label], 2),
+                    "p50_ms": round(median(samples), 2), "p95_ms": round(quantile(samples, .95), 2),
                     "rounds": n, "samples_ms": [round(v, 2) for v in samples]}
             for label, samples in data.items()
         }

@@ -1,4 +1,4 @@
-use crate::{Result, flag, number, resolve, slash, string};
+use crate::{Result, cache, flag, number, resolve, slash, string};
 use grep_printer::{StandardBuilder, SummaryBuilder, SummaryKind};
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkFinish, SinkMatch};
@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::{
     collections::{BinaryHeap, VecDeque},
     fs,
-    io::{self, Read, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
     thread,
@@ -269,35 +269,49 @@ impl PathPage {
     }
 }
 
+/// Search one file from bytes already in memory when there are some, otherwise from disk.
+/// Text without NUL bytes takes the fast slice path, as shared reads always did. Binary files go
+/// through the reader, the same path `search_path` uses (memory maps are off), so binary
+/// detection stops exactly where it would on disk.
+fn search_file<S: Sink>(
+    searcher: &mut Searcher,
+    matcher: &RegexMatcher,
+    path: &Path,
+    bytes: Option<&[u8]>,
+    sink: S,
+) -> std::result::Result<(), S::Error> {
+    match bytes {
+        Some(bytes) if memchr::memchr(0, bytes).is_none() => {
+            searcher.search_slice(matcher, bytes, sink)
+        }
+        Some(bytes) => searcher.search_reader(matcher, bytes, sink),
+        None => searcher.search_path(matcher, path, sink),
+    }
+}
+
 struct PathWorker<'a> {
     prepared: &'a [PreparedGrep],
     results: &'a Mutex<Vec<PathPage>>,
     searches: Vec<(Searcher, PathPage)>,
-    bytes: Vec<u8>,
+    scope: &'a cache::Scope<'a>,
 }
 
 impl PathWorker<'_> {
     fn visit(&mut self, entry: ignore::DirEntry) {
-        const SHARE_MAX: u64 = 256 * 1024;
         if !entry.file_type().is_some_and(|kind| kind.is_file()) {
             return;
         }
         let path = entry.path();
-        self.bytes.clear();
-        let shared = self.prepared.len() > 1
-            && (!cfg!(windows) || entry.metadata().is_ok_and(|m| m.len() <= SHARE_MAX))
-            && fs::File::open(path)
-                .and_then(|file| file.take(SHARE_MAX + 1).read_to_end(&mut self.bytes))
-                .is_ok()
-            && self.bytes.len() as u64 <= SHARE_MAX
-            && memchr::memchr(0, &self.bytes).is_none();
+        let bytes = self.scope.load(&entry, self.prepared.len() > 1);
         for (input, (searcher, results)) in self.prepared.iter().zip(&mut self.searches) {
             let mut found = FirstMatch::default();
-            let searched = if shared {
-                searcher.search_slice(&input.matcher, &self.bytes, &mut found)
-            } else {
-                searcher.search_path(&input.matcher, path, &mut found)
-            };
+            let searched = search_file(
+                searcher,
+                &input.matcher,
+                path,
+                bytes.as_ref().map(|b| b.as_slice()),
+                &mut found,
+            );
             if searched.is_ok() && found.0 {
                 results.match_path(path);
             }
@@ -321,6 +335,7 @@ fn grep_paths(prepared: &[PreparedGrep], threads: usize, start: Instant) -> Resu
             .map(|p| PathPage::new(&p.query))
             .collect::<Vec<_>>(),
     );
+    let scope = cache::Scope::new(&prepared[0].query.root);
     query_walker(&prepared[0].query, threads)?
         .build_parallel()
         .run(|| {
@@ -331,7 +346,7 @@ fn grep_paths(prepared: &[PreparedGrep], threads: usize, start: Instant) -> Resu
                     .iter()
                     .map(|p| (searcher(&p.query, false), PathPage::new(&p.query)))
                     .collect(),
-                bytes: Vec::new(),
+                scope: &scope,
             };
             Box::new(move |entry| {
                 if let Ok(entry) = entry {
@@ -471,6 +486,7 @@ fn match_file(
     searcher: &mut Searcher,
     matcher: &RegexMatcher,
     path: &Path,
+    bytes: Option<&[u8]>,
     query: &Query,
     buffer: &mut Lines,
 ) -> io::Result<()> {
@@ -483,7 +499,13 @@ fn match_file(
             .max_columns_preview(true)
             .separator_context(Some(b"--".to_vec()))
             .build_no_color(buffer);
-        searcher.search_path(matcher, path, printer.sink_with_path(matcher, path))?;
+        search_file(
+            searcher,
+            matcher,
+            path,
+            bytes,
+            printer.sink_with_path(matcher, path),
+        )?;
     } else {
         let kind = if query.mode == Mode::Count {
             SummaryKind::Count
@@ -496,7 +518,13 @@ fn match_file(
             .exclude_zero(true)
             .separator_path(Some(b'/'))
             .build_no_color(buffer);
-        searcher.search_path(matcher, path, printer.sink_with_path(matcher, path))?;
+        search_file(
+            searcher,
+            matcher,
+            path,
+            bytes,
+            printer.sink_with_path(matcher, path),
+        )?;
     }
     Ok(())
 }
@@ -567,24 +595,41 @@ fn grep(cwd: &Path, args: &Value, threads: usize) -> Result<String> {
     if query.root.is_file() {
         let mut searcher = searcher(&query, true);
         let mut buffer = Lines::new(save_lines);
-        match_file(&mut searcher, &matched, &query.root, &query, &mut buffer)
-            .map_err(|e| e.to_string())?;
+        match_file(
+            &mut searcher,
+            &matched,
+            &query.root,
+            None,
+            &query,
+            &mut buffer,
+        )
+        .map_err(|e| e.to_string())?;
         page.lock().unwrap().add_file(&buffer, &query);
     } else {
         if !query.root.is_dir() {
             return Err(format!("Search path not found: {}", slash(&query.root)));
         }
         let walker = query_walker(&query, threads)?;
+        let scope = cache::Scope::new(&query.root);
         walker.build_parallel().run(|| {
             let mut searcher = searcher(&query, false);
             let mut buffer = Lines::new(save_lines);
             let query = &query;
             let matched = &matched;
             let page = &page;
+            let scope = &scope;
             Box::new(move |entry| {
                 if let Ok(entry) = entry
                     && entry.file_type().is_some_and(|kind| kind.is_file())
-                    && match_file(&mut searcher, matched, entry.path(), query, &mut buffer).is_ok()
+                    && match_file(
+                        &mut searcher,
+                        matched,
+                        entry.path(),
+                        scope.load(&entry, false).as_ref().map(|b| b.as_slice()),
+                        query,
+                        &mut buffer,
+                    )
+                    .is_ok()
                     && buffer.total > 0
                 {
                     page.lock().unwrap().add_file(&buffer, query);

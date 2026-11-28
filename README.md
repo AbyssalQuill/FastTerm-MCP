@@ -53,21 +53,21 @@
 
 　　耗时越短速度越快，两者成反比，所以提速按下面的式子计算：
 
-$$S = \left(\frac{T_0}{T_1} - 1\right) \times 100\\%$$
+<p align="center"><i>S</i> = (<i>T</i><sub>0</sub> / <i>T</i><sub>1</sub> − 1) × 100%</p>
 
-　　其中 $T_0$ 是最初状态的耗时，现在的耗时记作 $T_1$。
+　　其中 <i>T</i><sub>0</sub> 是最初状态的耗时，现在的耗时记作 <i>T</i><sub>1</sub>。
 
-　　拿上表 PowerShell 那一行来说，shell 执行一条命令原来要 1,378 ms，现在只要 1.29 ms，代入得 $`S = \left(\frac{1378}{1.29} - 1\right) \times 100\% = 106{,}722\%`$，也就是说速度是原来的 1,068 倍。
+　　拿上表 PowerShell 那一行来说，shell 执行一条命令原来要 1,378 ms，现在只要 1.29 ms，代入得 <i>S</i> = (1378 / 1.29 − 1) × 100% = 106,722%，也就是说速度是原来的 1,068 倍。
 
 　　命令输出大小这类“量”的指标不看速度，而是看省下了多少：
 
-$$R = \frac{N_0 - N_1}{N_0} \times 100\\%$$
+<p align="center"><i>R</i> = (<i>N</i><sub>0</sub> − <i>N</i><sub>1</sub>) / <i>N</i><sub>0</sub> × 100%</p>
 
 　　在 Claude Code 里，一次工具调用并不只是执行命令本身。Claude Code 会先判断这次调用是否允许，然后才去执行：
 
-$$T = T_p + T_e$$
+<p align="center"><i>T</i> = <i>T</i><sub>p</sub> + <i>T</i><sub>e</sub></p>
 
-　　其中 $T_p$ 是权限判定的耗时，执行的耗时记作 $T_e$。调试日志里这两部分的中位数如下：
+　　其中 <i>T</i><sub>p</sub> 是权限判定的耗时，执行的耗时记作 <i>T</i><sub>e</sub>。调试日志里这两部分的中位数如下：
 
 <table>
 <thead><tr><th align="center">工具</th><th align="center">权限判定</th><th align="center">执行</th></tr></thead>

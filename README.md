@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/AbyssalQuill/FastTerm-MCP/releases/tag/promo-video">宣传视频</a> &middot;
+  <a href="#宣传视频">宣传视频</a> &middot;
   <a href="#实测结果">实测结果</a> &middot;
   <a href="#技术原理">技术原理</a> &middot;
   <a href="#快速开始">快速开始</a> &middot;
@@ -24,6 +24,12 @@
   <a href="#安装选项">安装选项</a> &middot;
   <a href="#卸载">卸载</a>
 </p>
+
+<a name="宣传视频"></a>
+
+https://github.com/user-attachments/assets/ea9de67e-d9dd-46a6-891b-b14be6b9d8bf
+
+<p align="center"><sub>3 分钟宣传视频，有声音。1080p60 高清版在 <a href="https://github.com/AbyssalQuill/FastTerm-MCP/releases/tag/promo-video">Release</a> 里下载。</sub></p>
 
 ---
 

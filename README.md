@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/cover.png" width="100%" alt="FastTerm MCP">
+  <a href="https://github.com/AbyssalQuill/FastTerm-MCP/releases/tag/promo-video"><img src="assets/cover.png" width="100%" alt="FastTerm MCP：给 Windows 上的 Claude Code 和 Codex 准备的常驻终端。点击观看 3 分钟宣传视频"></a>
 </p>
 
 <p align="center">
@@ -16,6 +16,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/AbyssalQuill/FastTerm-MCP/releases/tag/promo-video">宣传视频</a> &middot;
   <a href="#实测结果">实测结果</a> &middot;
   <a href="#技术原理">技术原理</a> &middot;
   <a href="#快速开始">快速开始</a> &middot;

@@ -1,101 +1,106 @@
 <!doctype html>
 <!--
-  Source of the README cover (light, one version). Render (Windows, Edge headless), from the repo root:
-    msedge --headless=new --hide-scrollbars --force-device-scale-factor=2 --window-size=1000,392 ^
+  Source of the README cover. Same look as the promo video: dark stage, a light session card, one blue accent.
+  Render (Windows, Edge headless), from the repo root:
+    msedge --headless=new --hide-scrollbars --force-device-scale-factor=2 --window-size=1000,440 ^
       --screenshot=assets\cover.png "file:///%CD%/assets/cover.html"
-  Kept crisp on purpose: solid colors, no blur, glow, or gradient text, and nothing smaller than 14px.
+  Numbers are README medians: the three stats are rows of the summary table, the session rows come from
+  "Claude 里每次调用" and "搜索文件". Nothing smaller than 14px, so it stays readable at README width.
 -->
-<html>
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <title>FastTerm MCP cover</title>
 <style>
   :root {
-    --ink: #24221e;
-    --muted: #625f58;
-    --faint: #8f8a80;
-    --gold: #e8b23e;        /* bright champagne gold for display text and accents */
-    --gold-soft: #fdf4dc;   /* pill and tag fill */
-    --gold-ink: #9a7024;    /* small gold text, readable on the soft fill */
-    --line: #ece5d4;
+    --bg: #09090b;
+    --white: #f5f3ef;
+    --dim: rgba(245, 243, 239, .62);
+    --faint: rgba(245, 243, 239, .42);
+    --blue: #6b97ff;
+    --blue-ink: #2353d8;
+    --ink: #1d1c1a;
+    --ink2: #5a564e;
+    --rule: #e4e0d7;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { width: 1000px; height: 392px; overflow: hidden; background: #fff; }
-  body {
-    position: relative; color: var(--ink);
-    font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif;
-    -webkit-font-smoothing: antialiased;
-  }
-  .wash {
-    position: absolute; inset: 0;
-    background:
-      radial-gradient(ellipse 55% 75% at 82% 46%, #fdf6e2 0%, rgba(253, 246, 226, 0) 70%),
-      radial-gradient(#efe8d6 1.1px, transparent 1.3px) 0 0 / 20px 20px;
-    -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 38%, #000 100%);
-  }
-  .copy { position: absolute; left: 52px; top: 52px; width: 470px; }
-  .pill {
-    display: inline-flex; align-items: center; gap: 9px; padding: 7px 14px 7px 12px; border-radius: 999px;
-    background: var(--gold-soft); color: var(--gold-ink);
-    font: 600 14px/1 "Cascadia Code", "Cascadia Mono", monospace; letter-spacing: .1em;
-  }
-  .pill i { width: 9px; height: 9px; border-radius: 50%; background: var(--gold); }
-  h1 { margin-top: 18px; font-size: 76px; line-height: 1; font-weight: 700; letter-spacing: -.03em; white-space: nowrap; }
-  h1 span { color: var(--gold); }
-  .sub { margin-top: 14px; font-size: 23px; line-height: 1.35; color: var(--muted); }
-  .stats { display: flex; gap: 12px; margin-top: 28px; }
-  .stat { flex: 1; padding: 13px 15px 12px; border: 1.5px solid var(--line); border-radius: 14px; background: #fff; }
-  .stat b { display: block; font-size: 36px; line-height: 1; font-weight: 700; letter-spacing: -.02em; }
-  .stat b small { font-size: 19px; font-weight: 600; color: var(--muted); margin-left: 3px; letter-spacing: 0; }
-  .stat .lbl { display: block; margin-top: 7px; font-size: 16px; font-weight: 600; }
-  .stat .was { display: block; margin-top: 3px; font-size: 15px; color: var(--faint); }
-  .stat .was s { text-decoration-thickness: 1.5px; }
+  html, body { width: 1000px; height: 440px; overflow: hidden; background: var(--bg); }
+  body { position: relative; color: var(--white); font-family: "Noto Sans SC", "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+  .dots { position: absolute; inset: 0; background: radial-gradient(rgba(255, 255, 255, .16) 1px, transparent 1.4px) 0 0 / 20px 20px;
+    -webkit-mask-image: radial-gradient(ellipse 70% 80% at 62% 50%, #000 10%, transparent 75%); }
+  .spot { position: absolute; border-radius: 50%; pointer-events: none; }
+  .spot.warm { left: 470px; top: -160px; width: 700px; height: 700px; background: radial-gradient(circle, rgba(255, 236, 210, .26) 0%, rgba(255, 236, 210, .08) 32%, transparent 64%); }
+  .spot.cool { left: -180px; top: 80px; width: 640px; height: 640px; background: radial-gradient(circle, rgba(100, 140, 255, .16) 0%, transparent 60%); }
+  .vig { position: absolute; inset: 0; background: radial-gradient(ellipse 85% 85% at 55% 45%, transparent 55%, rgba(0, 0, 0, .55)); }
 
-  .term {
-    position: absolute; left: 556px; top: 50%; transform: translateY(-50%); width: 400px;
-    background: #fff; border: 1.5px solid var(--line); border-radius: 16px; overflow: hidden;
-    box-shadow: 0 22px 44px -26px rgba(120, 88, 24, .35), 0 2px 6px rgba(120, 88, 24, .06);
-  }
-  .bar { height: 42px; display: flex; align-items: center; gap: 8px; padding: 0 16px; background: #faf7ef; border-bottom: 1.5px solid var(--line); }
-  .bar i { width: 12px; height: 12px; border-radius: 50%; background: #e4ddcc; }
-  .bar i:first-child { background: var(--gold); }
-  .bar span { margin-left: auto; margin-right: auto; padding-right: 52px; font: 600 14px/1 "Cascadia Code", monospace; color: var(--faint); }
-  .body { padding: 16px 18px 18px; font: 500 16.5px/1.6 "Cascadia Code", "Cascadia Mono", monospace; }
-  .row { display: flex; align-items: center; gap: 10px; }
-  .row .p { color: var(--gold); font-weight: 700; }
-  .row .cmd { flex: 1; white-space: nowrap; color: var(--ink); }
-  .row .t { padding: 4px 9px; border-radius: 7px; background: var(--gold-soft); color: var(--gold-ink); font-size: 14px; font-weight: 700; white-space: nowrap; }
-  .out { padding-left: 24px; margin-bottom: 7px; color: var(--faint); }
-  .cursor { display: inline-block; width: 10px; height: 19px; vertical-align: -3px; background: var(--gold); border-radius: 2px; }
+  .copy { position: absolute; left: 50px; top: 50px; width: 504px; }
+  .kick { font: 600 14px/1 "Cascadia Code", monospace; letter-spacing: .16em; color: #9dbbff; }
+  .kick i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--blue); margin-right: 10px; vertical-align: 1px; box-shadow: 0 0 10px var(--blue); }
+  h1 { margin-top: 16px; font: 700 80px/1 "Bahnschrift", sans-serif; font-stretch: 88%; letter-spacing: -.01em; white-space: nowrap; }
+  h1 span { color: var(--blue); }
+  .sub { margin-top: 14px; font: 600 19px/1.4 "Noto Serif SC", serif; color: rgba(245, 243, 239, .88); white-space: nowrap; }
+  .stats { display: flex; gap: 10px; margin-top: 24px; }
+  .stat { flex: 1 1 auto; padding: 12px 13px 11px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, .12); background: rgba(255, 255, 255, .045); }
+  .stat b { display: block; font: 700 30px/1 "Bahnschrift", sans-serif; font-stretch: 85%; color: #fff; filter: drop-shadow(0 0 10px rgba(110, 150, 255, .45)); }
+  .stat .l { display: block; margin-top: 8px; font-size: 14px; line-height: 1.3; color: rgba(245, 243, 239, .85); white-space: nowrap; }
+  .stat .w { display: block; margin-top: 3px; font: 400 14px/1.2 "Cascadia Code", monospace; color: var(--faint); white-space: nowrap; }
+  .play { display: inline-flex; align-items: center; gap: 9px; margin-top: 18px; padding: 9px 16px 9px 12px; border-radius: 999px; background: var(--white); color: var(--ink); font-size: 15px; font-weight: 700; }
+  .play i { width: 0; height: 0; border-left: 10px solid var(--blue-ink); border-top: 6.5px solid transparent; border-bottom: 6.5px solid transparent; margin-left: 4px; }
+  .play span { font-weight: 400; color: var(--ink2); }
+
+  .stagewrap { position: absolute; left: 584px; top: 66px; width: 390px; height: 300px; perspective: 1100px; }
+  .card { position: absolute; inset: 0; border-radius: 18px; overflow: hidden; color: var(--ink);
+    background: linear-gradient(168deg, #fefdfb 0%, #f4f2ed 55%, #e9e6df 100%);
+    box-shadow: inset 0 1px 0 #fff, 0 40px 70px -26px rgba(0, 0, 0, .95), 0 0 90px rgba(255, 236, 205, .16);
+    transform: rotateY(-15deg) rotateX(6deg); transform-origin: 40% 50%; }
+  .sheen { position: absolute; inset: -20% -40%; background: linear-gradient(104deg, transparent 40%, rgba(255, 255, 255, .7) 50%, transparent 60%); mix-blend-mode: soft-light; transform: translateX(-8%); }
+  .hdr { height: 42px; display: flex; align-items: center; gap: 7px; padding: 0 16px; border-bottom: 1px solid var(--rule); }
+  .hdr i { width: 9px; height: 9px; border-radius: 50%; background: #dcd8cf; }
+  .hdr .t { margin-left: 8px; font-size: 14px; font-weight: 600; color: var(--ink2); }
+  .hdr .chip { margin-left: auto; padding: 5px 10px; border-radius: 999px; background: #e2eaff; color: var(--blue-ink); font-size: 14px; font-weight: 700; }
+  .bd { padding: 14px 18px; }
+  .pr { font-size: 15px; color: var(--ink); white-space: nowrap; }
+  .pr b { color: var(--blue-ink); margin-right: 9px; font-family: "Cascadia Code", monospace; }
+  .row { display: flex; align-items: center; gap: 9px; height: 36px; font: 400 14px/1 "Cascadia Code", monospace; white-space: nowrap; }
+  .row:first-of-type { margin-top: 8px; }
+  .row .d { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #5d8dff; box-shadow: 0 0 0 3px rgba(93, 141, 255, .18); }
+  .row .n { font-weight: 700; }
+  .row .a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink2); }
+  .row .m { flex: none; padding: 5px 8px; border-radius: 7px; background: #e2eaff; color: var(--blue-ink); font-weight: 700; }
+  .done { position: absolute; right: 16px; bottom: 14px; padding: 7px 12px; border-radius: 9px; background: #4f7dff; color: #fff; font-size: 14px; font-weight: 700; box-shadow: 0 0 22px rgba(93, 141, 255, .55); }
 </style>
 </head>
 <body>
-  <div class="wash"></div>
+  <div class="spot cool"></div>
+  <div class="dots"></div>
+  <div class="spot warm"></div>
+
   <div class="copy">
-    <div class="pill"><i></i>MCP SERVER · WINDOWS · v1.0.0</div>
+    <div class="kick"><i></i>MCP SERVER · RUST · WINDOWS · v1.0.0</div>
     <h1>FastTerm <span>MCP</span></h1>
-    <p class="sub">Warm terminals for Claude Code &amp; Codex.</p>
-    <div class="stats" id="stats"></div>
+    <p class="sub">给 Windows 上的 Claude Code 和 Codex 准备的常驻终端。</p>
+    <div class="stats">
+      <div class="stat"><b>+106,722%</b><span class="l">PowerShell 每条命令<br>只算 shell 层</span><span class="w">1,378 → 1.29 ms</span></div>
+      <div class="stat"><b>+6,264%</b><span class="l">Claude 里调用<br>一次 PowerShell</span><span class="w">1,400 → 22 ms</span></div>
+      <div class="stat"><b>+758%</b><span class="l">12 个 MCP 服务<br>全部连上</span><span class="w">28,600 → 3,334 ms</span></div>
+    </div>
+    <div class="play"><i></i>宣传视频 <span>3 分钟</span></div>
   </div>
-  <div class="term">
-    <div class="bar"><i></i><i></i><i></i><span>fastterm · warm shell</span></div>
-    <div class="body" id="term"></div>
+
+  <div class="stagewrap">
+    <div class="card">
+      <div class="hdr"><i></i><i></i><i></i><span class="t">Claude Code</span><span class="chip">FastTerm</span></div>
+      <div class="bd">
+        <div class="pr"><b>&gt;</b>看看仓库状态，搜一下缓存相关代码</div>
+        <div class="row"><span class="d"></span><span class="n">run</span><span class="a">git status --short</span><span class="m">73 ms</span></div>
+        <div class="row"><span class="d"></span><span class="n">run</span><span class="a">git log --oneline -1</span><span class="m">22 ms</span></div>
+        <div class="row"><span class="d"></span><span class="n">run · pwsh</span><span class="a">Get-ChildItem -Name</span><span class="m">30 ms</span></div>
+        <div class="row"><span class="d"></span><span class="n">grep · 3 queries</span><span class="a">TERM_SEARCH_CACHE_MB …</span><span class="m">35 ms</span></div>
+      </div>
+      <div class="done">全部完成</div>
+      <div class="sheen"></div>
+    </div>
   </div>
-  <script>
-    // Median time per tool call inside Claude Code: built-in tool vs FastTerm 1.0.0.
-    const DATA = {"bash": [252, 22], "pwsh": [1291, 22], "glob": [433, 26], "globBatch": 24};
-    const stats = [["bash", "Bash call"], ["pwsh", "PowerShell call"], ["glob", "Glob call"]];
-    document.getElementById("stats").innerHTML = stats.map(([k, label]) =>
-      `<div class="stat"><b>${DATA[k][1]}<small>ms</small></b><span class="lbl">${label}</span>` +
-      `<span class="was">was <s>${DATA[k][0].toLocaleString("en-US")} ms</s></span></div>`).join("");
-    const rows = [
-      ["git status --short", `bash ${DATA.bash[1]} ms`, "M  README.md"],
-      ["Get-ChildItem -Name", `pwsh ${DATA.pwsh[1]} ms`, "assets  fastboot  setup  term"],
-      ["glob *.md · *.ts · *.py", `rg ${DATA.globBatch} ms`, "3 searches · 1 call"],
-    ];
-    document.getElementById("term").innerHTML = rows.map(([cmd, tag, out]) =>
-      `<div class="row"><span class="p">❯</span><span class="cmd">${cmd}</span><span class="t">${tag}</span></div><div class="out">${out}</div>`
-    ).join("") + `<div class="row"><span class="p">❯</span><span class="cursor"></span></div>`;
-  </script>
+  <div class="vig"></div>
 </body>
 </html>

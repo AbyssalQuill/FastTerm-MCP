@@ -96,13 +96,14 @@ dependencies = [
 
 [[package]]
 name = "fastterm-rust"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64",
  "grep-printer",
  "grep-regex",
  "grep-searcher",
  "ignore",
+ "libc",
  "memchr",
  "rayon",
  "regex",

@@ -9,6 +9,7 @@
 """
 
 import argparse
+from collections import Counter, defaultdict
 from datetime import datetime
 import json
 import os
@@ -18,6 +19,7 @@ from shutil import which
 from statistics import median
 import subprocess
 import tempfile
+from time import perf_counter
 import uuid
 
 ASK = {
@@ -67,6 +69,54 @@ def calls(transcript):
     return rows
 
 
+def merged_seconds(spans):
+    total, end = 0.0, None
+    for start, stop in sorted(spans):
+        if end is None or stop > end:
+            total += (stop - (start if end is None else max(start, end))).total_seconds()
+            end = stop
+    return total
+
+
+def analyze(transcript):
+    pending, spans, counts = {}, defaultdict(list), Counter()
+    first = last = None
+    with transcript.open(encoding="utf-8") as events:
+        for line in events:
+            entry = json.loads(line)
+            message = entry.get("message")
+            if not entry.get("timestamp") or not isinstance(message, dict):
+                continue
+            if message.get("role") not in ("user", "assistant"):
+                continue
+            at = stamp(entry["timestamp"])
+            first = at if first is None else min(first, at)
+            last = at if last is None else max(last, at)
+            content = message.get("content")
+            if not isinstance(content, list):
+                continue
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "tool_use" and part.get("id"):
+                    name = part.get("name", "")
+                    kind = ("fastterm" if name.startswith("mcp__fastterm__")
+                            else "builtin_terminal" if name in KIND else "other")
+                    pending[part["id"]] = (at, kind)
+                    counts[kind] += 1
+                elif part.get("type") == "tool_result":
+                    previous = pending.pop(part.get("tool_use_id"), None)
+                    if previous and previous[0] <= at:
+                        spans[previous[1]].append((previous[0], at))
+    return {
+        "recorded_span_s": round((last - first).total_seconds(), 3) if first else 0,
+        "any_tool_interval_s": round(merged_seconds(span for group in spans.values() for span in group), 3),
+        "tools": {kind: {"calls": count, "completed_intervals": len(spans[kind]),
+                         "interval_s": round(merged_seconds(spans[kind]), 3)}
+                  for kind, count in sorted(counts.items())},
+    }
+
+
 def claude_exe():
     found = which("claude")
     if not found:
@@ -81,14 +131,22 @@ def claude_exe():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("repo", type=Path)
-    parser.add_argument("mode", choices=sorted(ASK))
+    parser.add_argument("repo", type=Path, nargs="?")
+    parser.add_argument("mode", choices=sorted(ASK), nargs="?")
+    parser.add_argument("--analyze", type=Path, help="Summarize an existing Claude JSONL transcript locally")
     parser.add_argument("--model", default="claude-haiku-5-5")
     parser.add_argument("--bash", type=int, default=7)
     parser.add_argument("--pwsh", type=int, default=5)
     parser.add_argument("--search", type=int, default=5)
     parser.add_argument("--json", type=Path, help="Append a machine-readable summary to this file")
     args = parser.parse_args()
+    if args.analyze:
+        if args.repo or args.mode:
+            parser.error("--analyze does not launch Claude; omit repo and mode")
+        print(json.dumps(analyze(args.analyze), indent=2))
+        return
+    if not args.repo or not args.mode:
+        parser.error("provide repo and mode, or use --analyze")
 
     ask, tools = ASK[args.mode]
     session = str(uuid.uuid4())
@@ -99,8 +157,10 @@ def main():
                "--model", args.model, "--session-id", session, "--debug-file", str(log), "--allowedTools", tools]
     if args.mode == "baseline":
         command += ["--setting-sources", "project"]
+    start = perf_counter()
     subprocess.run(command, cwd=args.repo, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL, timeout=600)
+    wall_seconds = perf_counter() - start
 
     transcript = next((Path.home() / ".claude" / "projects").glob(f"*/{session}.jsonl"))
     rows = calls(transcript)
@@ -115,7 +175,9 @@ def main():
             connect[match[1]] = int(match[2])
 
     summary = {"mode": args.mode, "model": args.model, "session": session, "calls": {},
+               "wall_s": round(wall_seconds, 3),
                "mcp_connect_ms": connect, "mcp_all_connected_ms": max(connect.values(), default=None)}
+    print(f"{args.mode:9} total Claude CLI wall time: {wall_seconds:.3f}s", flush=True)
     for kind in ("bash", "pwsh", "grep", "glob", "bash batch", "grep batch", "glob batch"):
         values = [r for r in rows if r[0] == kind]
         if not values:

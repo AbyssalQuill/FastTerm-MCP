@@ -12,7 +12,7 @@ from subprocess import PIPE, Popen, TimeoutExpired, check_output
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
-from time import perf_counter, sleep
+from time import monotonic, perf_counter, sleep
 
 
 class Client:
@@ -98,7 +98,8 @@ def verify(command):
         assert "雨季" in run("Write-Output '雨季'", shell="pwsh")
         assert "missing-check" in run("throw 'missing-check'", shell="pwsh", error=True)
         assert "[exit 0" in run("Write-Output 'after error'", shell="pwsh")
-        assert "[exit 7" in run("& cmd.exe /d /c 'exit 7'", shell="pwsh", error=True)
+        external_exit = "& cmd.exe /d /c 'exit 7'" if os.name == "nt" else "& /bin/sh -c 'exit 7'"
+        assert "[exit 7" in run(external_exit, shell="pwsh", error=True)
         body = run("Write-Host 'first'; [pscustomobject]@{Name='sample'; Count=3} | Format-Table", shell="pwsh")
         assert body.index("first") < body.index("sample") and "\x1b" not in body, body
         body = run("Write-Error 'non-terminating'; Write-Output 'still here'", shell="pwsh", error=True)
@@ -191,10 +192,75 @@ def verify(command):
         body = call("outline", paths=[str(root / "guide.md"), str(root / "src" / "one.py")])
         assert "# Heading" in body and "## Detail" in body and "Not a heading" not in body and "def load_one" in body, body
         assert "git version" in call("run", raw=False, command="git --version")
-        print("Compatibility passed: all five tools, Bash/PowerShell state, UTF-8, batch isolation, timeout cleanup, search filters, and pagination.", flush=True)
+        verify_run_extensions(client, root)
+        print("Compatibility passed: all five tools, shell state, direct and background jobs, UTF-8, batch isolation, timeout cleanup, search filters, and pagination.", flush=True)
     for size in (None, "64"):
         verify_cache(command, size)
     print("Content cache passed, off (default) and on: every change shows up on the next search.", flush=True)
+
+
+def queued(client, **options):
+    elapsed, body, error = client.tool("run", background=True, **options)
+    match = re.fullmatch(r"\[job (\d+) · queued\]", body)
+    assert not error and match, body
+    return elapsed, int(match[1])
+
+
+def completed(client, job):
+    end = monotonic() + 8
+    while monotonic() < end:
+        _, body, error = client.tool("run", job_id=job)
+        if body != f"[job {job} · pending]":
+            return body, error
+        assert not error, body
+        sleep(0.02)
+    raise AssertionError(f"Job {job} still pending")
+
+
+def verify_run_extensions(client, root):
+    (root / "spaced file.txt").write_bytes("first\n雨季\nlast".encode())
+    (root / "large file.txt").write_bytes(b"skip\nLARGE-HEAD\n" + b"x" * 120_000 + b"\nLARGE-TAIL\n")
+
+    def direct(command, error=False, **options):
+        _, body, actual = client.tool("run", command=command, shell="direct", cwd=str(root), **options)
+        assert error == actual, body
+        return body
+
+    assert "spaced file.txt" in direct("ls") and ".two.py" not in direct("ls")
+    assert ".two.py" in direct("la") and "\t.two.py" in direct("ls -la")
+    assert direct('cat "spaced file.txt"').startswith("first\n雨季\nlast\n")
+    assert direct("head -n 2 'spaced file.txt'").startswith("first\n雨季\n[exit")
+    assert direct("tail -n 2 'spaced file.txt'").startswith("雨季\nlast\n[exit")
+    assert direct("tail -n 1 'large file.txt'").startswith("LARGE-TAIL\n[exit")
+    for command in ('cat "large file.txt"', 'tail -n 3 "large file.txt"'):
+        body = direct(command)
+        assert "LARGE-HEAD" in body and "bytes omitted" in body and "LARGE-TAIL" in body, body
+        assert body.startswith("LARGE-HEAD\n" if command.startswith("tail") else "skip\n"), body
+    assert "expected a regular file" in direct("cat src", error=True)
+    assert "shell syntax" in direct("ls | cat", error=True)
+    assert "timed out" in direct("ls", error=True, timeout_ms=0)
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(root / "fifo")
+        assert "expected a regular file" in direct("cat fifo", error=True)
+    _, body, error = client.tool("run", cwd=str(root), argv=[sys.executable, "-c", "print('direct argv')"])
+    assert not error and body.startswith("direct argv\n[exit"), body
+    _, body, error = client.tool("run", cwd=str(root), raw=True, shell="direct", commands=[
+        'cat "spaced file.txt"', {"shell": "bash", "command": "printf bash"}, {"argv": [sys.executable, "-c", "print('argv')"]},
+    ])
+    assert not error and all(word in body for word in ("雨季", "\nbash\n[exit", "\nargv\n[exit")), body
+
+    _, first = queued(client, shell="bash", cwd=str(root), raw=True, timeout_ms=5000,
+                      command="while [[ ! -f .ft-release ]]; do sleep .05; done; export FT_ORDER=ready; printf first")
+    _, second = queued(client, shell="bash", raw=True, command='printf "%s" "$FT_ORDER"')
+    assert client.tool("run", job_id=first)[1] == f"[job {first} · pending]"
+    (root / ".ft-release").touch()
+    assert completed(client, first)[0].startswith("first\n[exit")
+    assert completed(client, second)[0].startswith("ready\n[exit")
+    _, job = queued(client, shell="pwsh", command="Write-Output 'PowerShell job'")
+    assert completed(client, job)[0].startswith("PowerShell job\n[exit")
+    _, job = queued(client, argv=[sys.executable, "-c", "raise SystemExit(7)"])
+    body, error = completed(client, job)
+    assert error and "[exit 7" in body, body
 
 
 def verify_cache(command, size):
@@ -228,7 +294,7 @@ def verify_cache(command, size):
         assert "[1 files" in cached("fastterm_cache_mid") and "No matches" in cached("fastterm_cache_old")
         os.utime(cached_file, (settled, settled))
         assert "[1 files" in cached("fastterm_cache_mid")  # stored again
-        rewrite("fastterm_cache_new\n", keep_time=True)  # same size and time: only the watcher sees it
+        rewrite("fastterm_cache_new\n", keep_time=True)  # detected by the watcher or Unix change timestamp
         sleep(0.3)
         assert "[1 files" in cached("fastterm_cache_new") and "No matches" in cached("fastterm_cache_mid"), size
         body = cached("fastterm_cache_new", output_mode="content")
@@ -244,6 +310,55 @@ def verify_cache(command, size):
 
 def report(name, samples):
     print(json.dumps({"test": name, "ms": {k: round(median(v), 2) for k, v in samples.items()}}), flush=True)
+
+
+def report_latency(name, samples):
+    def stats(values):
+        ordered = sorted(values)
+        return {"p50": round(median(ordered), 2), "p95": round(ordered[(len(ordered) * 95 + 99)//100 - 1], 2)}
+    print(json.dumps({"case": name, "stdio_ms": {key: stats(values) for key, values in samples.items()}}), flush=True)
+
+
+def benchmark_run(previous, current):
+    with TemporaryDirectory(prefix="fastterm latency ") as temp, Client(previous) as old, Client(current) as new:
+        (Path(temp) / "sample.txt").write_bytes(b"sample\nsecond\n")
+        (Path(temp) / ".hidden").touch()
+        for client in (old, new):
+            client.initialize()
+
+        for name, before, after in [
+            ("Bash transport", ("bash", "printf ok"), ("bash", "printf ok")),
+            ("Bash ls -> direct ls", ("bash", "ls"), ("direct", "ls")),
+            ("Bash ls -a -> direct la", ("bash", "ls -a"), ("direct", "la")),
+            ("Bash cat -> direct cat", ("bash", "cat sample.txt"), ("direct", "cat sample.txt")),
+            ("Bash head -> direct head", ("bash", "head -n 1 sample.txt"), ("direct", "head -n 1 sample.txt")),
+            ("PowerShell transport", ("pwsh", "'ok'"), ("pwsh", "'ok'")),
+        ]:
+            samples = {"baseline": [], "candidate": []}
+            pair = (("baseline", old, before), ("candidate", new, after))
+            for i in range(33):
+                outputs = []
+                for label, client, (shell, command) in (pair if i % 2 == 0 else pair[::-1]):
+                    elapsed, body, error = client.tool("run", command=command, shell=shell, cwd=temp, raw=True)
+                    assert not error, body
+                    outputs.append(re.sub(r"\n?\[exit 0 · [\d.]+ms\]$", "", body))
+                    if i >= 3:
+                        samples[label].append(elapsed)
+                assert outputs[0] == outputs[1], (name, outputs)
+            report_latency(name, samples)
+
+        for name, options in [
+            ("Bash", {"shell": "bash", "command": "printf ok", "raw": True}),
+            ("PowerShell", {"shell": "pwsh", "command": "'ok'"}),
+            ("argv", {"argv": [sys.executable, "-c", "print('ok')"]}),
+        ]:
+            values = []
+            for i in range(33):
+                elapsed, job = queued(new, **options)
+                assert completed(new, job)[0].startswith("ok\n[exit")
+                if i >= 3:
+                    values.append(elapsed)
+            report_latency(f"{name} background acknowledgement", {"candidate": values})
 
 
 def benchmark_shells(previous, current):
@@ -331,12 +446,16 @@ def benchmark(legacy, current, root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--exe", type=Path, default=Path(__file__).parent / "target/release/fastterm-rust.exe")
+    executable = "fastterm-rust.exe" if os.name == "nt" else "fastterm-rust"
+    parser.add_argument("--exe", type=Path, default=Path(__file__).parent / "target/release" / executable)
     parser.add_argument("--benchmark", type=Path)
+    parser.add_argument("--benchmark-run", type=Path, help="Compare command latency against a baseline executable")
     parser.add_argument("--compare-shell", type=Path, help="Compare against another FastTerm executable")
     args = parser.parse_args()
     current = [args.exe.resolve()]
     verify(current)
+    if args.benchmark_run:
+        benchmark_run([args.benchmark_run.resolve()], current)
     if args.compare_shell:
         benchmark_shells([args.compare_shell.resolve()], current)
     if args.benchmark:

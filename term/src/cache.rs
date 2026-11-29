@@ -10,7 +10,7 @@
 //! - a file is stored only when the bytes read match the size in its directory entry and it was
 //!   last written at least `SETTLE` ago, so files that are still being written are never kept;
 //! - on Windows each cached tree has a directory watcher that drops an entry as soon as a change
-//!   to it is reported.
+//!   to it is reported; on Unix the change timestamp is part of each file's cache version.
 //!
 //! Why it is off by default: when another program keeps a file open while writing to it (a dev
 //! server's log, say), Windows updates the directory entry and sends the change notification only
@@ -38,9 +38,28 @@ pub const SHARE_MAX: u64 = 256 * 1024;
 const SHARDS: usize = 64;
 const SETTLE: Duration = Duration::from_secs(2);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Version {
+    modified: SystemTime,
+    #[cfg(unix)]
+    changed: (i64, i64),
+}
+
+impl Version {
+    fn new(metadata: &fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            modified: metadata.modified().ok()?,
+            #[cfg(unix)]
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+}
+
 struct Entry {
     len: u64,
-    modified: SystemTime,
+    version: Version,
     bytes: Arc<Vec<u8>>,
     used: u64,
 }
@@ -74,16 +93,10 @@ impl Cache {
         &self.shards[self.hasher.hash_one(key) as usize % SHARDS]
     }
 
-    fn get(
-        &self,
-        key: &str,
-        len: u64,
-        modified: SystemTime,
-        generation: u64,
-    ) -> Option<Arc<Vec<u8>>> {
+    fn get(&self, key: &str, len: u64, version: Version, generation: u64) -> Option<Arc<Vec<u8>>> {
         let mut shard = self.shard(key).lock().unwrap();
         let entry = shard.get_mut(key)?;
-        if entry.len == len && entry.modified == modified {
+        if entry.len == len && entry.version == version {
             entry.used = generation;
             return Some(entry.bytes.clone());
         }
@@ -119,7 +132,7 @@ impl Cache {
         &self,
         key: String,
         len: u64,
-        modified: SystemTime,
+        version: Version,
         bytes: Arc<Vec<u8>>,
         generation: u64,
     ) {
@@ -130,7 +143,7 @@ impl Cache {
         self.total.fetch_add(size, Relaxed);
         let entry = Entry {
             len,
-            modified,
+            version,
             bytes,
             used: generation,
         };
@@ -244,10 +257,10 @@ impl<'a> Scope<'a> {
             .and_then(|(prefix, metadata)| {
                 let relative = path.strip_prefix(self.root).ok()?;
                 let key = format!("{prefix}{}", fold(&relative.to_string_lossy()));
-                Some((key, metadata.len(), metadata.modified().ok()?))
+                Some((key, metadata.len(), Version::new(metadata)?))
             });
-        if let Some((key, len, modified)) = &stamp
-            && let Some(hit) = CACHE.get(key, *len, *modified, self.generation)
+        if let Some((key, len, version)) = &stamp
+            && let Some(hit) = CACHE.get(key, *len, *version, self.generation)
         {
             return Some(hit);
         }
@@ -262,12 +275,12 @@ impl<'a> Scope<'a> {
             return None;
         }
         let bytes = Arc::new(bytes);
-        if let Some((key, len, modified)) = stamp
+        if let Some((key, len, version)) = stamp
             && len > 0
             && bytes.len() as u64 == len
-            && modified.elapsed().is_ok_and(|age| age >= SETTLE)
+            && version.modified.elapsed().is_ok_and(|age| age >= SETTLE)
         {
-            CACHE.insert(key, len, modified, bytes.clone(), self.generation);
+            CACHE.insert(key, len, version, bytes.clone(), self.generation);
         }
         Some(bytes)
     }
@@ -275,7 +288,7 @@ impl<'a> Scope<'a> {
 
 #[cfg(not(windows))]
 mod watch {
-    // Elsewhere the size and time come from stat, which always reflects open writers.
+    // stat supplies the change and modification timestamps on Unix.
     pub fn ensure(_: &std::path::Path, _: &str) -> bool {
         true
     }

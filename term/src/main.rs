@@ -7,6 +7,7 @@ mod shell;
 
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     env,
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
@@ -16,11 +17,70 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, String>;
-type Request = (Value, Value);
+type ToolResult = Result<(String, bool)>;
+type Request = (Reply, Value);
 
 static MAX_OUT: LazyLock<usize> =
     LazyLock::new(|| env_number("TERM_MAX_OUT", 30_000, 10_000_000).max(256));
 static TOOLS: LazyLock<Value> = LazyLock::new(tool_list);
+static JOBS: LazyLock<Mutex<Jobs>> = LazyLock::new(|| Mutex::new(Jobs::default()));
+
+#[derive(Default)]
+struct Jobs {
+    next: u64,
+    entries: BTreeMap<u64, Option<ToolResult>>,
+}
+
+impl Jobs {
+    fn enqueue(&mut self) -> Result<u64> {
+        if self
+            .entries
+            .values()
+            .filter(|entry| entry.is_none())
+            .count()
+            >= 64
+        {
+            return Err("Too many pending background jobs.".into());
+        }
+        if self.entries.len() >= 128
+            && let Some(done) = self
+                .entries
+                .iter()
+                .find_map(|(&id, result)| result.is_some().then_some(id))
+        {
+            self.entries.remove(&done);
+        }
+        self.next += 1;
+        self.entries.insert(self.next, None);
+        Ok(self.next)
+    }
+
+    fn poll(&self, id: u64) -> ToolResult {
+        match self.entries.get(&id) {
+            Some(Some(result)) => result.clone(),
+            Some(None) => Ok((format!("[job {id} · pending]"), false)),
+            None => Err(format!("Unknown or expired job: {id}")),
+        }
+    }
+}
+
+enum Reply {
+    Now(Value),
+    Job(u64),
+}
+
+impl Reply {
+    fn finish(self, result: ToolResult) {
+        match self {
+            Self::Now(id) => send_tool(id, result),
+            Self::Job(id) => {
+                if let Some(entry) = JOBS.lock().unwrap().entries.get_mut(&id) {
+                    *entry = Some(result);
+                }
+            }
+        }
+    }
+}
 
 fn env_number(name: &str, default: usize, max: usize) -> usize {
     env::var(name)
@@ -48,7 +108,12 @@ fn flag(args: &Value, key: &str) -> bool {
 }
 
 fn slash(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    }
 }
 
 fn resolve(cwd: &Path, path: &str) -> PathBuf {
@@ -124,15 +189,18 @@ fn tool_list() -> Value {
          "inputSchema":{"type":"object","properties":grep},"annotations":read_only,"_meta":{"anthropic/alwaysLoad":true}},
         {"name":"glob","description":"Find files by glob with ignore rules, pagination, and batched queries.",
          "inputSchema":{"type":"object","properties":glob},"annotations":read_only,"_meta":{"anthropic/alwaysLoad":true}},
-        {"name":"run","description":"Execute commands in persistent Git Bash or PowerShell. Use commands for parallel isolated jobs, or use argv for a native Windows executable without shell parsing. Set raw to bypass RTK.",
+        {"name":"run","description":"Run persistent Bash or PowerShell commands, or use shell:direct for shell-free ls, la, ll, pwd, cat, head, tail, true, and false. Batch independent jobs with commands; argv starts an executable without a shell. Use background:true for an immediate job ID and poll with job_id. Set raw to bypass RTK.",
          "inputSchema":{"type":"object","properties":{
             "command":{"type":"string"}, "commands":{"type":"array","items":{"anyOf":[{"type":"string"},
                 {"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string"},
-                "shell":{"type":"string","enum":["bash","pwsh"]}},"required":["command"]},
+                "shell":{"type":"string","enum":["bash","pwsh","direct"]}},"required":["command"]},
                 {"type":"object","properties":{"argv":{"type":"array","items":{"type":"string"},"minItems":1},
                 "cwd":{"type":"string"}},"required":["argv"]}]}},
-            "shell":{"type":"string","enum":["bash","pwsh"]},"cwd":{"type":"string"},
-            "timeout_ms":{"type":"number"},"raw":{"type":"boolean"},"restart":{"type":"boolean"}
+            "shell":{"type":"string","enum":["bash","pwsh","direct"]},"cwd":{"type":"string"},
+            "argv":{"type":"array","items":{"type":"string"},"minItems":1},
+            "timeout_ms":{"type":"number"},"raw":{"type":"boolean"},"restart":{"type":"boolean"},
+            "background":{"type":"boolean","description":"Return a job ID immediately; execute in the usual shell or batch."},
+            "job_id":{"type":"integer","minimum":1,"description":"Poll a background job for status or its completed result."}
          }},"annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true},"_meta":{"anthropic/alwaysLoad":true}},
         {"name":"outline","description":"List source symbols or document headings with line numbers.",
          "inputSchema":{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"}},
@@ -168,7 +236,7 @@ fn primary(kind: shell::Kind, cwd: Arc<Mutex<PathBuf>>, initial: PathBuf) -> mps
             }
         }
         let mut primed = false;
-        for (id, args) in first.into_iter().chain(rx) {
+        for (reply, args) in first.into_iter().chain(rx) {
             let result = shell::run_primary(kind, &mut session, &args);
             if kind == shell::Kind::Bash {
                 *cwd.lock().unwrap() = session
@@ -176,7 +244,7 @@ fn primary(kind: shell::Kind, cwd: Arc<Mutex<PathBuf>>, initial: PathBuf) -> mps
                     .and_then(|s| s.cwd.clone())
                     .unwrap_or_else(|| initial.clone());
             }
-            send_tool(id, result);
+            reply.finish(result);
             if !primed && kind == shell::Kind::Bash {
                 primed = true;
                 shell::prime_bash_spares();
@@ -187,6 +255,7 @@ fn primary(kind: shell::Kind, cwd: Arc<Mutex<PathBuf>>, initial: PathBuf) -> mps
 }
 
 fn main() -> io::Result<()> {
+    #[cfg(windows)]
     if env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--native-worker")
@@ -238,27 +307,57 @@ fn main() -> io::Result<()> {
                     .cloned()
                     .unwrap_or_else(|| json!({}));
                 let parallel = args["commands"].as_array().is_some_and(|a| !a.is_empty());
-                if name == "run" && !parallel {
-                    let tx = if shell::Kind::of(&args) == shell::Kind::Pwsh {
-                        &pwsh
-                    } else {
-                        &bash
+                if name == "run"
+                    && let Some(job) = args.get("job_id")
+                {
+                    let result = job
+                        .as_u64()
+                        .filter(|&job| job > 0)
+                        .ok_or_else(|| "Provide a positive integer job_id.".to_owned())
+                        .and_then(|job| JOBS.lock().unwrap().poll(job));
+                    send_tool(id, result);
+                    continue;
+                }
+                let reply = if name == "run" && flag(&args, "background") {
+                    let job = JOBS.lock().unwrap().enqueue();
+                    match job {
+                        Ok(job) => {
+                            send_tool(id, Ok((format!("[job {job} · queued]"), false)));
+                            Reply::Job(job)
+                        }
+                        Err(error) => {
+                            send_tool(id, Err(error));
+                            continue;
+                        }
+                    }
+                } else {
+                    Reply::Now(id)
+                };
+                let kind = shell::Kind::of(&args);
+                let native = args.get("argv").is_some();
+                if name == "run" && !parallel && !native && kind != shell::Kind::Direct {
+                    let tx = match kind {
+                        shell::Kind::Bash => &bash,
+                        shell::Kind::Pwsh => &pwsh,
+                        shell::Kind::Direct => unreachable!(),
                     };
-                    if let Err(e) = tx.send((id, args)) {
-                        send_tool(e.0.0, Err("The shell worker stopped.".into()));
+                    if let Err(e) = tx.send((reply, args)) {
+                        e.0.0.finish(Err("The shell worker stopped.".into()));
                     }
                     continue;
                 }
                 let root = cwd.lock().unwrap().clone();
                 thread::spawn(move || {
                     let result = match name.as_str() {
-                        "run" => shell::run_batch(&root, &args),
+                        "run" if parallel => shell::run_batch(&root, &args),
+                        "run" if native => shell::run_native_primary(&root, &args),
+                        "run" => shell::direct::primary(&root, &args),
                         "grep" | "glob" => search::query(&root, &name, &args).map(|v| (v, false)),
                         "tree" => files::tree(&root, &args).map(|v| (v, false)),
                         "outline" => files::outline(&root, &args).map(|v| (v, false)),
                         _ => Err(format!("Unknown tool: {name}")),
                     };
-                    send_tool(id, result);
+                    reply.finish(result);
                 });
             }
             _ => send(

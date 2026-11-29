@@ -3,11 +3,15 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use memchr::{memchr, memmem::Finder};
 use rayon::prelude::*;
 use regex::Regex;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(windows)]
+use serde_json::json;
+#[cfg(windows)]
+use std::io::BufRead;
 use std::{
     collections::{HashMap, VecDeque},
     env,
-    io::{self, BufRead, Read, Write},
+    io::{self, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{self, Child, ChildStdin, Command, ExitStatus, Stdio},
@@ -20,10 +24,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "direct.rs"]
+pub(crate) mod direct;
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Bash,
     Pwsh,
+    Direct,
 }
 
 impl Kind {
@@ -35,6 +43,7 @@ impl Kind {
         match args["shell"].as_str() {
             Some("bash") => Self::Bash,
             Some("pwsh") => Self::Pwsh,
+            Some("direct") => Self::Direct,
             _ => default,
         }
     }
@@ -118,7 +127,7 @@ fn rewrite(command: &str, kind: Kind, raw: bool) -> Option<String> {
     }
     let output = RTK.as_ref().and_then(|exe| {
         let mut builder = Command::new(exe);
-        let mut child = spawn(
+        let child = spawn(
             hidden(&mut builder)
                 .args(["rewrite", command])
                 .stdin(Stdio::null())
@@ -126,6 +135,9 @@ fn rewrite(command: &str, kind: Kind, raw: bool) -> Option<String> {
                 .stderr(Stdio::null()),
         )
         .ok()?;
+        #[cfg(windows)]
+        let mut child = child;
+        #[cfg(windows)]
         let _job = attach(&mut child).ok()?;
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
@@ -157,8 +169,44 @@ fn hidden(command: &mut Command) -> &mut Command {
 
 #[cfg(windows)]
 type Job = std::os::windows::io::OwnedHandle;
-#[cfg(not(windows))]
-type Job = ();
+
+#[cfg(unix)]
+#[derive(Clone)]
+struct Job(std::sync::Arc<Mutex<Option<libc::pid_t>>>);
+
+#[cfg(unix)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        let mut process = self.0.lock().unwrap();
+        if let Some(pid) = process.take() {
+            // Each child starts in a fresh process group before it runs.
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
+        }
+    }
+}
+
+#[cfg(unix)]
+fn new_process_group(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+}
+
+#[cfg(unix)]
+fn child_exited(child: &Child, nonblocking: bool) -> io::Result<bool> {
+    // Leave the child waitable until its group is closed; reaping first could
+    // allow another process to acquire the ID used for group termination.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let flags = libc::WEXITED | libc::WNOWAIT | if nonblocking { libc::WNOHANG } else { 0 };
+    loop {
+        if unsafe { libc::waitid(libc::P_PID, child.id(), &mut info, flags) } == 0 {
+            return Ok(unsafe { info.si_pid() != 0 });
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
 
 #[cfg(windows)]
 fn new_job() -> io::Result<Job> {
@@ -207,10 +255,11 @@ fn attach(child: &mut Child) -> io::Result<Job> {
             let _ = child.wait();
         })
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        let _ = child;
-        Ok(())
+        Ok(Job(std::sync::Arc::new(Mutex::new(Some(
+            child.id() as libc::pid_t
+        )))))
     }
 }
 
@@ -452,7 +501,10 @@ impl Session {
                 .env("TERM", "dumb");
                 cmd
             }
+            Kind::Direct => unreachable!("direct commands do not start a shell"),
         };
+        #[cfg(unix)]
+        new_process_group(&mut command);
         let (read, write) = output_pipe(kind).map_err(|e| e.to_string())?;
         let err = write.try_clone().map_err(|e| e.to_string())?;
         let mut child = spawn(
@@ -515,7 +567,10 @@ impl Session {
     }
 
     fn alive(&mut self) -> bool {
-        self.child.try_wait().is_ok_and(|status| status.is_none())
+        #[cfg(windows)]
+        return self.child.try_wait().is_ok_and(|status| status.is_none());
+        #[cfg(unix)]
+        return child_exited(&self.child, true).is_ok_and(|exited| !exited);
     }
 
     fn run(
@@ -534,7 +589,7 @@ impl Session {
         let line = match self.kind {
             Kind::Bash => {
                 let cd = cwd
-                    .map(|p| format!("builtin cd -- {} && ", sh_quote(&p.replace('\\', "/"))))
+                    .map(|p| format!("builtin cd -- {} && ", sh_quote(&slash(Path::new(p)))))
                     .unwrap_or_default();
                 let body = format!("{cd}builtin eval -- {}", sh_quote(command));
                 if body.contains('\0') {
@@ -557,6 +612,7 @@ impl Session {
                     .unwrap_or_default();
                 format!("{} {cd} {encoded}\n", &marker[1..])
             }
+            Kind::Direct => unreachable!("direct commands do not use a shell session"),
         };
         match self.socket.as_mut() {
             Some(socket) => socket.write_all(line.as_bytes()),
@@ -650,14 +706,12 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        #[cfg(windows)]
-        if self.job.take().is_some() {
-            // Closing the Job handle terminates all member processes. Windows
-            // releases process objects when the remaining handles are closed.
-            return;
+        if let Some(job) = self.job.take() {
+            drop(job);
+        } else {
+            let _ = self.child.kill();
         }
-        let _ = self.child.kill();
-        #[cfg(not(windows))]
+        #[cfg(unix)]
         let _ = self.child.wait();
     }
 }
@@ -671,15 +725,10 @@ fn ms_text(ms: f64) -> String {
     }
 }
 
-fn formatted(result: RunResult, rtk: bool, native: bool) -> (String, bool) {
+fn formatted(result: RunResult, rtk: bool, timeout_action: &str) -> (String, bool) {
     let text = result.output.trim_end();
     let status = if result.timed_out {
-        let action = if native {
-            "process tree terminated"
-        } else {
-            "shell restarted"
-        };
-        format!("[timed out; {action} · {}ms]", ms_text(result.ms))
+        format!("[timed out; {timeout_action} · {}ms]", ms_text(result.ms))
     } else {
         let code = result
             .code
@@ -730,7 +779,7 @@ pub fn run_primary(
     if !r.as_ref().is_ok_and(|r| !r.timed_out && r.code.is_some()) {
         drop(session.take());
     }
-    r.map(|result| formatted(result, condensed.is_some(), false))
+    r.map(|result| formatted(result, condensed.is_some(), "shell restarted"))
 }
 
 struct Pool {
@@ -777,10 +826,10 @@ impl Pool {
 fn pool(kind: Kind) -> &'static Pool {
     static BASH_POOL: OnceLock<Pool> = OnceLock::new();
     static PWSH_POOL: OnceLock<Pool> = OnceLock::new();
-    let (cell, key, size) = if kind == Kind::Bash {
-        (&BASH_POOL, "TERM_SPARES", 2)
-    } else {
-        (&PWSH_POOL, "TERM_PWSH_SPARES", 1)
+    let (cell, key, size) = match kind {
+        Kind::Bash => (&BASH_POOL, "TERM_SPARES", 2),
+        Kind::Pwsh => (&PWSH_POOL, "TERM_PWSH_SPARES", 1),
+        Kind::Direct => unreachable!("direct commands do not need a shell pool"),
     };
     cell.get_or_init(|| Pool {
         clean: Mutex::new(Vec::new()),
@@ -803,10 +852,13 @@ fn native_spec<'a>(item: &'a Value, cwd: &Path) -> Result<(PathBuf, Vec<&'a str>
         .split_first()
         .ok_or("argv must include an executable.")?;
     let program = program.as_str().ok_or("argv must contain strings.")?;
+    if program.is_empty() || program.contains('\0') {
+        return Err("Provide a valid executable name in argv.".into());
+    }
     let path = Path::new(program);
     let path = if path.is_absolute() || path.components().count() > 1 {
         let base = resolve(cwd, program);
-        if base.extension().is_none() {
+        if cfg!(windows) && base.extension().is_none() {
             base.with_extension("exe")
         } else {
             base
@@ -815,10 +867,11 @@ fn native_spec<'a>(item: &'a Value, cwd: &Path) -> Result<(PathBuf, Vec<&'a str>
         which::which_in(program, env::var_os("PATH"), cwd)
             .map_err(|_| format!("Executable not found: {program}"))?
     };
-    if !path
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
+    if cfg!(windows)
+        && !path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
     {
         return Err("Native argv requires an .exe; use a shell command for scripts.".into());
     }
@@ -840,6 +893,7 @@ fn native_spec<'a>(item: &'a Value, cwd: &Path) -> Result<(PathBuf, Vec<&'a str>
 
 // The parent attaches this worker to a kill-on-close Job before sending input.
 // Its executable then inherits that Job before it can launch other processes.
+#[cfg(windows)]
 pub fn native_worker() -> ! {
     let status = (|| -> Result<ExitStatus> {
         let mut line = String::new();
@@ -873,21 +927,33 @@ enum NativeEvent {
 }
 
 enum NativeChild {
+    #[cfg(windows)]
     Rust(Child),
     #[cfg(windows)]
     Windows(std::os::windows::io::OwnedHandle),
+    #[cfg(unix)]
+    Unix(Child, Job),
 }
 
 impl NativeChild {
     fn wait(self) -> io::Result<ExitStatus> {
         match self {
+            #[cfg(windows)]
             Self::Rust(mut child) => child.wait(),
             #[cfg(windows)]
             Self::Windows(child) => crate::native_windows::wait(child),
+            #[cfg(unix)]
+            Self::Unix(mut child, job) => {
+                let exited = child_exited(&child, false);
+                drop(job);
+                let status = child.wait();
+                exited.and(status)
+            }
         }
     }
 }
 
+#[cfg(windows)]
 fn launch_native(
     cwd: &Path,
     program: &Path,
@@ -932,10 +998,30 @@ fn launch_native(
     Ok((read, job, NativeChild::Rust(child)))
 }
 
+#[cfg(unix)]
+fn launch_native(
+    cwd: &Path,
+    program: &Path,
+    arguments: &[&str],
+) -> Result<(io::PipeReader, Job, NativeChild)> {
+    let (read, write) = output_pipe(Kind::Bash).map_err(|error| error.to_string())?;
+    let err = write.try_clone().map_err(|error| error.to_string())?;
+    let mut launcher = Command::new(program);
+    new_process_group(&mut launcher);
+    let mut child = spawn(
+        launcher
+            .args(arguments)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(write))
+            .stderr(Stdio::from(err)),
+    )
+    .map_err(|error| error.to_string())?;
+    let job = attach(&mut child).map_err(|error| error.to_string())?;
+    Ok((read, job.clone(), NativeChild::Unix(child, job)))
+}
+
 fn run_native(cwd: &Path, item: &Value, timeout: Duration, limit: usize) -> Result<RunResult> {
-    if !cfg!(windows) {
-        return Err("Native argv is available on Windows.".into());
-    }
     let t = Instant::now();
     let (program, arguments) = native_spec(item, cwd)?;
     let (mut read, job, child) = launch_native(cwd, &program, &arguments)?;
@@ -994,7 +1080,21 @@ fn run_native(cwd: &Path, item: &Value, timeout: Duration, limit: usize) -> Resu
     })
 }
 
+pub fn run_native_primary(root: &Path, args: &Value) -> Result<(String, bool)> {
+    if args.get("command").is_some() || args.get("shell").is_some() {
+        return Err("Choose either argv or a shell command.".into());
+    }
+    let cwd = args["cwd"]
+        .as_str()
+        .map_or_else(|| root.to_path_buf(), |cwd| resolve(root, cwd));
+    run_native(&cwd, args, timeout(args), MAX_OUT.saturating_sub(100))
+        .map(|result| formatted(result, false, "process tree terminated"))
+}
+
 pub fn run_batch(cwd: &Path, args: &Value) -> Result<(String, bool)> {
+    if args.get("argv").is_some() {
+        return Err("Use either one argv job or a commands batch.".into());
+    }
     let commands = args["commands"].as_array().ok_or("Provide commands.")?;
     let default = Kind::of(args);
     let cwd_text = slash(cwd);
@@ -1012,50 +1112,56 @@ pub fn run_batch(cwd: &Path, args: &Value) -> Result<(String, bool)> {
             item.get("argv").is_none() && Kind::with_default(item, default) == Kind::Pwsh
         })
         .count();
-    let results: Vec<_> = commands
-        .par_iter()
-        .enumerate()
-        .map(|(i, item)| {
-            let cmd = item.as_str().or_else(|| item["command"].as_str());
-            let label: String = cmd
-                .or_else(|| item["argv"].get(0).and_then(Value::as_str))
-                .unwrap_or_default()
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .take(100)
-                .collect();
-            let kind = Kind::with_default(item, default);
-            let result = (|| {
-                if item.get("argv").is_some() {
-                    if cmd.is_some() || item.get("shell").is_some() {
-                        return Err("Choose either an argv job or a shell command.".into());
-                    }
-                    let directory = resolve(cwd, item["cwd"].as_str().unwrap_or(base));
-                    return run_native(
-                        &directory,
-                        item,
-                        timeout(args),
-                        per.saturating_sub(100).max(64),
-                    )
-                    .map(|result| formatted(result, false, true));
+    let execute = |(i, item): (usize, &Value)| {
+        let cmd = item.as_str().or_else(|| item["command"].as_str());
+        let label: String = cmd
+            .or_else(|| item["argv"].get(0).and_then(Value::as_str))
+            .unwrap_or_default()
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(100)
+            .collect();
+        let kind = Kind::with_default(item, default);
+        let result = (|| {
+            if item.get("argv").is_some() {
+                if cmd.is_some() || item.get("shell").is_some() {
+                    return Err("Choose either an argv job or a shell command.".into());
                 }
-                let cmd = cmd.ok_or("Provide a command.")?;
-                let condensed = rewrite(cmd, kind, flag(args, "raw"));
-                let mut session = pool(kind).take()?;
-                let result = session.run(
-                    condensed.as_deref().unwrap_or(cmd),
-                    Some(item["cwd"].as_str().unwrap_or(base)),
+                let directory = resolve(cwd, item["cwd"].as_str().unwrap_or(base));
+                return run_native(
+                    &directory,
+                    item,
                     timeout(args),
                     per.saturating_sub(100).max(64),
-                )?;
-                Ok::<_, String>(formatted(result, condensed.is_some(), false))
-            })();
-            let (body, error) = result.unwrap_or_else(|e| (format!("term error: {e}"), true));
-            (format!("### [{}] {label}\n{body}", i + 1), error)
-        })
-        .collect();
+                )
+                .map(|result| formatted(result, false, "process tree terminated"));
+            }
+            let cmd = cmd.ok_or("Provide a command.")?;
+            let directory = item["cwd"].as_str().unwrap_or(base);
+            let limit = per.saturating_sub(100).max(64);
+            if kind == Kind::Direct {
+                return direct::run(cwd, cmd, Some(directory), timeout(args), limit);
+            }
+            let condensed = rewrite(cmd, kind, flag(args, "raw"));
+            let mut session = pool(kind).take()?;
+            let result = session.run(
+                condensed.as_deref().unwrap_or(cmd),
+                Some(directory),
+                timeout(args),
+                limit,
+            )?;
+            Ok(formatted(result, condensed.is_some(), "shell restarted"))
+        })();
+        let (body, error) = result.unwrap_or_else(|e| (format!("term error: {e}"), true));
+        (format!("### [{}] {label}\n{body}", i + 1), error)
+    };
+    let results: Vec<_> = if commands.len() == 1 {
+        commands.iter().enumerate().map(execute).collect()
+    } else {
+        commands.par_iter().enumerate().map(execute).collect()
+    };
     if bash_count > 0 {
         pool(Kind::Bash).prepare(bash_count.saturating_mul(2));
     }

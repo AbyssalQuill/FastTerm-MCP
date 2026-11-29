@@ -281,7 +281,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -InstallDeps
 </tbody>
 </table>
 
-　　`run.commands` 里的一项也可以直接启动 Windows 程序：`{"argv":["git","status","--short"],"cwd":"C:/path/to/repo"}`。每个参数都原样传入，超时时会结束整棵进程树；脚本和管道仍然用原来的 `command` 和 `shell` 字段。
+　　See the [FastTerm 1.1 command guide](term/README.md) for direct reads, native `argv` on Windows and Linux, background jobs, and end-to-end Claude Code timing.
 
 　　`run`、`grep` 和 `glob` 标记为始终加载，Claude 调用它们之前不用先走一趟 ToolSearch。
 

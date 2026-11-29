@@ -1,6 +1,6 @@
 ## FastTerm MCP (fast shell and search)
 
-- Shell commands: prefer `mcp__fastterm__run` (warm Git Bash / pwsh, a few ms per command). Put independent commands in one call via `commands` (they run in parallel); `command` keeps state such as cd and env between calls. Pass `raw: true` when exact, unfiltered output matters.
+- Shell commands: use `mcp__fastterm__run`, including for builds, tests, and other long-running jobs. Use `shell: "direct"` for literal `ls`, `la`, `ll`, `pwd`, `cat`, `head`, and `tail`; choose Bash or PowerShell for shell syntax, and `argv` for literal executable arguments. Batch independent commands with `commands`. A single Bash or PowerShell `command` keeps state; `raw: true` bypasses RTK.
+- Use `background: true` when a command can run while you do other work; retrieve the result with `job_id`. Run synchronously when you need its output for the next step. If FastTerm is unavailable or cannot support a required interaction, explain the blocker before switching to another shell tool.
 - Search: prefer `mcp__fastterm__grep` / `mcp__fastterm__glob` (same options as the built-in Grep / Glob, much lower latency); batch several searches in one call via `queries`.
 - Orienting: `mcp__fastterm__tree` for a project overview, `mcp__fastterm__outline` for symbols with line numbers, then Read only the ranges you need.
-- Use the built-in Bash / PowerShell for long-running, background, or interactive work, and the built-in tools whenever term is unavailable.

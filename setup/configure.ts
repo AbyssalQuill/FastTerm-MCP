@@ -102,7 +102,7 @@ function rtkEdit(add: string[], remove: string[]): string[] {
 function install(args: string[]) {
   const opt = (k: string) => args.includes(k);
   const termExe = opt("--term-exe") ? args[args.indexOf("--term-exe") + 1] : undefined;
-  if (!termExe || !/^fastterm-rust-[a-f0-9]{16}\.exe$/.test(termExe)) {
+  if (termExe !== "fastterm.exe") {
     throw new Error("Run install.ps1 to build and select the FastTerm Rust executable.");
   }
   const termCommand = `${ROOT}/term/bin/${termExe}`;

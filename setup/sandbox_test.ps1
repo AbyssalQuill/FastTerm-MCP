@@ -28,6 +28,9 @@ $orig = @{}; foreach ($k in $files.Keys) { $p = Join-Path $sb $k; if (Test-Path 
 $env:FASTTERM_HOME = $sb; $env:FASTTERM_APPDATA = Join-Path $sb "appdata"
 $inst = Join-Path $sb "install"
 Write-Host "sandbox: $sb"
+# The sandbox redirect must not outlive this script: in a persistent shell a leftover
+# FASTTERM_HOME would send the next real install into the sandbox.
+try {
 
 & (Join-Path $root "install.ps1") -InstallDir $inst -Fastboot $Fastboot -Codex
 if ($LASTEXITCODE) { throw "install failed" }
@@ -36,7 +39,7 @@ $cj = Get-Content (Join-Path $sb ".claude.json") -Raw | ConvertFrom-Json
 $termExe = $cj.mcpServers.fastterm.command -replace '\\', '/'
 $termDir = ($inst -replace '\\', '/') + "/term/bin"
 $checks = [ordered]@{
-  "fastterm registered"  = ($termExe -like "$termDir/fastterm-rust-*.exe") -and (Test-Path -LiteralPath $termExe) -and ($cj.mcpServers.fastterm.args.Count -eq 0)
+  "fastterm registered"  = ($termExe -eq "$termDir/fastterm.exe") -and (Test-Path -LiteralPath $termExe) -and ($cj.mcpServers.fastterm.args.Count -eq 0)
   "state file written"   = Test-Path (Join-Path $inst "install-state.json")
   "CLAUDE.md block"      = (Get-Content (Join-Path $sb ".claude\CLAUDE.md") -Raw) -match "fastterm:start"
   "settings env"         = ((Get-Content (Join-Path $sb ".claude\settings.json") -Raw | ConvertFrom-Json).env.MCP_SERVER_CONNECTION_BATCH_SIZE) -eq "16"
@@ -68,6 +71,8 @@ foreach ($k in $orig.Keys) {
   Write-Host ("  restored {0,-26} {1}" -f $k, $(if ($eq) { "identical" } else { "DIFFERENT" }))
   if (-not $eq) { $same = $false }
 }
-Remove-Item Env:FASTTERM_HOME, Env:FASTTERM_APPDATA
+} finally {
+  Remove-Item Env:FASTTERM_HOME, Env:FASTTERM_APPDATA -ErrorAction SilentlyContinue
+}
 if ($same -and -not ($checks.Values -contains $false)) { Remove-Item -LiteralPath $resolvedSandbox -Recurse -Force; Write-Host "PASS" -ForegroundColor Green }
 else { Write-Host "FAIL (sandbox kept at $sb)" -ForegroundColor Red; exit 1 }

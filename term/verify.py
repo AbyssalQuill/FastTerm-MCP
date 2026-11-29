@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from queue import Queue
 import re
+import shlex
 from shutil import which
 from statistics import median
 from subprocess import PIPE, Popen, TimeoutExpired, check_output
@@ -232,6 +233,18 @@ def verify_run_extensions(client, root):
     assert direct("head -n 2 'spaced file.txt'").startswith("first\n雨季\n[exit")
     assert direct("tail -n 2 'spaced file.txt'").startswith("雨季\nlast\n[exit")
     assert direct("tail -n 1 'large file.txt'").startswith("LARGE-TAIL\n[exit")
+    for command in ("head -2 'spaced file.txt'", "head -n2 'spaced file.txt'"):
+        assert direct(command).startswith("first\n雨季\n[exit"), command
+    assert direct("tail -2 'spaced file.txt'").startswith("雨季\nlast\n[exit")
+    assert direct("tail -n +2 'spaced file.txt'").startswith("雨季\nlast\n[exit")
+    assert direct("tail -n +9 'spaced file.txt'").startswith("[exit 0")
+    assert "line count" in direct("head -n x 'spaced file.txt'", error=True)
+    if os.name == "nt":
+        drive = str(root)[0].lower()
+        msys = "/" + drive + str(root)[2:].replace("\\", "/")
+        assert "spaced file.txt" in direct(f'ls "{msys}"')
+        assert direct(f'cat "{msys}/spaced file.txt"').startswith("first\n")
+        assert "Git Bash paths" in direct("ls /tmp", error=True)
     for command in ('cat "large file.txt"', 'tail -n 3 "large file.txt"'):
         body = direct(command)
         assert "LARGE-HEAD" in body and "bytes omitted" in body and "LARGE-TAIL" in body, body
@@ -249,13 +262,27 @@ def verify_run_extensions(client, root):
     ])
     assert not error and all(word in body for word in ("雨季", "\nbash\n[exit", "\nargv\n[exit")), body
 
-    _, first = queued(client, shell="bash", cwd=str(root), raw=True, timeout_ms=5000,
-                      command="while [[ ! -f .ft-release ]]; do sleep .05; done; export FT_ORDER=ready; printf first")
-    _, second = queued(client, shell="bash", raw=True, command='printf "%s" "$FT_ORDER"')
+    # A background shell job runs in its own shell: the persistent shell answers while it is
+    # still running, and neither its cd and exports nor its timeout reach the persistent shell.
+    _, body, error = client.tool("run", shell="bash", raw=True, command=f"cd {shlex.quote(str(root))}; export FT_KEEP=kept")
+    assert not error, body
+    _, first = queued(client, shell="bash", raw=True, timeout_ms=8000,
+                      command="while [[ ! -f .ft-release ]]; do sleep .05; done; printf first; cd ..; export FT_KEEP=lost")
+    start = monotonic()
+    _, body, error = client.tool("run", shell="bash", raw=True, command='printf "%s" "$FT_KEEP"')
+    assert not error and body.startswith("kept\n[exit") and monotonic() - start < 2, body
     assert client.tool("run", job_id=first)[1] == f"[job {first} · pending]"
+    _, body, _ = client.tool("run", job_id=first, wait_ms=100)
+    assert body == f"[job {first} · pending]", body
     (root / ".ft-release").touch()
-    assert completed(client, first)[0].startswith("first\n[exit")
-    assert completed(client, second)[0].startswith("ready\n[exit")
+    _, body, error = client.tool("run", job_id=first, wait_ms=6000)
+    assert not error and body.startswith("first\n[exit"), body
+    _, slow = queued(client, shell="bash", raw=True, timeout_ms=300, command="sleep 5")
+    _, body, error = client.tool("run", job_id=slow, wait_ms=6000)
+    assert error and "background shell stopped" in body, body
+    _, body, error = client.tool("run", shell="bash", raw=True, command='printf "%s %s" "$FT_KEEP" "$PWD"')
+    shell_cwd = body.split("\n")[0].split(" ", 1)[-1]
+    assert not error and body.startswith("kept ") and Path(shell_cwd).name == root.name, body
     _, job = queued(client, shell="pwsh", command="Write-Output 'PowerShell job'")
     assert completed(client, job)[0].startswith("PowerShell job\n[exit")
     _, job = queued(client, argv=[sys.executable, "-c", "raise SystemExit(7)"])

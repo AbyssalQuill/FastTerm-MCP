@@ -11,9 +11,9 @@ use std::{
     env,
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, mpsc},
+    sync::{Arc, Condvar, LazyLock, Mutex, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -24,6 +24,16 @@ static MAX_OUT: LazyLock<usize> =
     LazyLock::new(|| env_number("TERM_MAX_OUT", 30_000, 10_000_000).max(256));
 static TOOLS: LazyLock<Value> = LazyLock::new(tool_list);
 static JOBS: LazyLock<Mutex<Jobs>> = LazyLock::new(|| Mutex::new(Jobs::default()));
+// Signalled whenever a background job stores its result, so a poll with wait_ms can return
+// the moment the job finishes instead of making the agent poll again.
+static JOB_DONE: Condvar = Condvar::new();
+
+// A background job is started so the agent can keep working, which usually means a build or a
+// test run. The usual 120 s default would stop those, so a job without timeout_ms gets an hour.
+const BACKGROUND_TIMEOUT_MS: u64 = 3_600_000;
+// A client gives up on a tool call after its own limit: Codex after 300 s by default, Claude
+// Code after MCP_TOOL_TIMEOUT (often set to 120 s). A single wait stays below both.
+const MAX_WAIT_MS: usize = 100_000;
 
 #[derive(Default)]
 struct Jobs {
@@ -64,6 +74,34 @@ impl Jobs {
     }
 }
 
+// Answer a job_id poll. With wait_ms the reply waits until the job finishes or the wait ends.
+fn poll_job(id: Value, args: &Value) {
+    let Some(job) = args["job_id"].as_u64().filter(|&job| job > 0) else {
+        send_tool(id, Err("Provide a positive integer job_id.".into()));
+        return;
+    };
+    let wait = Duration::from_millis(number(args, "wait_ms", 0).min(MAX_WAIT_MS) as u64);
+    if wait.is_zero() {
+        let result = JOBS.lock().unwrap().poll(job);
+        send_tool(id, result);
+        return;
+    }
+    thread::spawn(move || {
+        let deadline = Instant::now() + wait;
+        let mut jobs = JOBS.lock().unwrap();
+        while matches!(jobs.entries.get(&job), Some(None)) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            jobs = JOB_DONE.wait_timeout(jobs, left).unwrap().0;
+        }
+        let result = jobs.poll(job);
+        drop(jobs);
+        send_tool(id, result);
+    });
+}
+
 enum Reply {
     Now(Value),
     Job(u64),
@@ -77,6 +115,7 @@ impl Reply {
                 if let Some(entry) = JOBS.lock().unwrap().entries.get_mut(&id) {
                     *entry = Some(result);
                 }
+                JOB_DONE.notify_all();
             }
         }
     }
@@ -116,8 +155,24 @@ fn slash(path: &Path) -> String {
     }
 }
 
+// Git Bash spells C:\x as /c/x. Read as a Windows path, /c/x would mean \c\x on the current
+// drive, which is never what an agent that just used Git Bash means.
+fn native_path(path: &str) -> std::borrow::Cow<'_, str> {
+    let p = path.as_bytes();
+    if cfg!(windows)
+        && p.first() == Some(&b'/')
+        && p.get(1).is_some_and(u8::is_ascii_alphabetic)
+        && (p.len() == 2 || p[2] == b'/')
+    {
+        let rest = path.get(3..).unwrap_or("");
+        return format!("{}:/{rest}", p[1].to_ascii_uppercase() as char).into();
+    }
+    path.into()
+}
+
 fn resolve(cwd: &Path, path: &str) -> PathBuf {
-    std::path::absolute(cwd.join(path)).unwrap_or_else(|_| cwd.join(path))
+    let path = cwd.join(native_path(path).as_ref());
+    std::path::absolute(&path).unwrap_or(path)
 }
 
 fn clip(body: &str, max: usize) -> String {
@@ -189,7 +244,7 @@ fn tool_list() -> Value {
          "inputSchema":{"type":"object","properties":grep},"annotations":read_only,"_meta":{"anthropic/alwaysLoad":true}},
         {"name":"glob","description":"Find files by glob with ignore rules, pagination, and batched queries.",
          "inputSchema":{"type":"object","properties":glob},"annotations":read_only,"_meta":{"anthropic/alwaysLoad":true}},
-        {"name":"run","description":"Run persistent Bash or PowerShell commands, or use shell:direct for shell-free ls, la, ll, pwd, cat, head, tail, true, and false. Batch independent jobs with commands; argv starts an executable without a shell. Use background:true for an immediate job ID and poll with job_id. Set raw to bypass RTK.",
+        {"name":"run","description":"Run persistent Bash or PowerShell commands, or use shell:direct for shell-free ls, la, ll, pwd, cat, head, tail, true, and false. Batch independent jobs with commands; argv starts an executable without a shell. background:true returns a job ID at once and runs the job in its own shell (it starts in the current directory and leaves the persistent shell free; default timeout 1 h); fetch the result with job_id, adding wait_ms to wait for it. Set raw to bypass RTK.",
          "inputSchema":{"type":"object","properties":{
             "command":{"type":"string"}, "commands":{"type":"array","items":{"anyOf":[{"type":"string"},
                 {"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string"},
@@ -199,8 +254,9 @@ fn tool_list() -> Value {
             "shell":{"type":"string","enum":["bash","pwsh","direct"]},"cwd":{"type":"string"},
             "argv":{"type":"array","items":{"type":"string"},"minItems":1},
             "timeout_ms":{"type":"number"},"raw":{"type":"boolean"},"restart":{"type":"boolean"},
-            "background":{"type":"boolean","description":"Return a job ID immediately; execute in the usual shell or batch."},
-            "job_id":{"type":"integer","minimum":1,"description":"Poll a background job for status or its completed result."}
+            "background":{"type":"boolean","description":"Return a job ID immediately and run the job in its own shell; it does not block or change the persistent shell."},
+            "job_id":{"type":"integer","minimum":1,"description":"Fetch a background job's status or its completed result."},
+            "wait_ms":{"type":"integer","minimum":0,"maximum":100000,"description":"With job_id: wait up to this long for the job to finish before replying."}
          }},"annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true},"_meta":{"anthropic/alwaysLoad":true}},
         {"name":"outline","description":"List source symbols or document headings with line numbers.",
          "inputSchema":{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"}},
@@ -302,23 +358,21 @@ fn main() -> io::Result<()> {
             Some("tools/list") => send(id, json!({"tools":&*TOOLS}), false),
             Some("tools/call") => {
                 let name = params["name"].as_str().unwrap_or_default().to_owned();
-                let args = params
+                let mut args = params
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
                 let parallel = args["commands"].as_array().is_some_and(|a| !a.is_empty());
-                if name == "run"
-                    && let Some(job) = args.get("job_id")
-                {
-                    let result = job
-                        .as_u64()
-                        .filter(|&job| job > 0)
-                        .ok_or_else(|| "Provide a positive integer job_id.".to_owned())
-                        .and_then(|job| JOBS.lock().unwrap().poll(job));
-                    send_tool(id, result);
+                if name == "run" && args.get("job_id").is_some() {
+                    poll_job(id, &args);
                     continue;
                 }
-                let reply = if name == "run" && flag(&args, "background") {
+                let background = name == "run" && flag(&args, "background");
+                if background && let Some(map) = args.as_object_mut() {
+                    map.entry("timeout_ms")
+                        .or_insert_with(|| json!(BACKGROUND_TIMEOUT_MS));
+                }
+                let reply = if background {
                     let job = JOBS.lock().unwrap().enqueue();
                     match job {
                         Ok(job) => {
@@ -335,7 +389,14 @@ fn main() -> io::Result<()> {
                 };
                 let kind = shell::Kind::of(&args);
                 let native = args.get("argv").is_some();
-                if name == "run" && !parallel && !native && kind != shell::Kind::Direct {
+                // Background shell commands run in a spare shell instead, so a long build
+                // neither holds up later commands nor resets the persistent shell on timeout.
+                if name == "run"
+                    && !parallel
+                    && !native
+                    && !background
+                    && kind != shell::Kind::Direct
+                {
                     let tx = match kind {
                         shell::Kind::Bash => &bash,
                         shell::Kind::Pwsh => &pwsh,
@@ -351,7 +412,10 @@ fn main() -> io::Result<()> {
                     let result = match name.as_str() {
                         "run" if parallel => shell::run_batch(&root, &args),
                         "run" if native => shell::run_native_primary(&root, &args),
-                        "run" => shell::direct::primary(&root, &args),
+                        "run" if kind == shell::Kind::Direct => {
+                            shell::direct::primary(&root, &args)
+                        }
+                        "run" => shell::run_isolated(&root, &args),
                         "grep" | "glob" => search::query(&root, &name, &args).map(|v| (v, false)),
                         "tree" => files::tree(&root, &args).map(|v| (v, false)),
                         "outline" => files::outline(&root, &args).map(|v| (v, false)),

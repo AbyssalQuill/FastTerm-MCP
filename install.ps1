@@ -77,8 +77,7 @@ $target = Join-Path $src "term\target"
 & cargo build --release --locked --manifest-path $manifest --target-dir $target
 if ($LASTEXITCODE -ne 0) { throw "FastTerm Rust build failed (cargo exit $LASTEXITCODE)." }
 $exe = Join-Path $target "release\fastterm-rust.exe"
-$hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.Substring(0, 16).ToLowerInvariant()
-$exeName = "fastterm-rust-$hash.exe"
+$exeName = "fastterm.exe"
 $dst = [IO.Path]::GetFullPath($InstallDir)
 if ([IO.Path]::GetFullPath($src).TrimEnd('\') -ne $dst.TrimEnd('\')) {
   New-Item -ItemType Directory -Force -Path $dst | Out-Null
@@ -89,9 +88,31 @@ if ([IO.Path]::GetFullPath($src).TrimEnd('\') -ne $dst.TrimEnd('\')) {
 $exeDir = Join-Path $dst "term\bin"
 New-Item -ItemType Directory -Force -Path $exeDir | Out-Null
 $installedExe = Join-Path $exeDir $exeName
-if (-not (Test-Path -LiteralPath $installedExe)) {
+# The executable keeps one fixed name. Windows will not overwrite an .exe that a running
+# Claude Code or Codex session has open, but it does allow renaming it, so a busy copy moves to
+# bin\old and keeps serving that session while new sessions start the new build.
+$oldDir = Join-Path $exeDir "old"
+function Remove-Unused([string]$pattern) {
+  Get-ChildItem -LiteralPath $exeDir, $oldDir -Filter $pattern -File -ErrorAction SilentlyContinue |
+    ForEach-Object { try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop } catch {} }
+}
+$newHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+$same = (Test-Path -LiteralPath $installedExe) -and
+  ((Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash -eq $newHash)
+if (-not $same) {
+  if (Test-Path -LiteralPath $installedExe) {
+    try { Remove-Item -LiteralPath $installedExe -Force -ErrorAction Stop }
+    catch {
+      New-Item -ItemType Directory -Force -Path $oldDir | Out-Null
+      $stamp = Get-Date -Format "yyyyMMdd-HHmmss-fff"
+      Move-Item -LiteralPath $installedExe -Destination (Join-Path $oldDir "fastterm-$stamp.exe")
+    }
+  }
   Copy-Item -LiteralPath $exe -Destination $installedExe
 }
+# Builds from before the fixed name (fastterm-rust-<hash>.exe) and moved copies whose session
+# has ended; files still in use stay until a later install.
+Remove-Unused "fastterm-*.exe"
 
 # 3. configure Claude Code (and optionally fastboot)
 $cfgArgs = @("install", "--term-exe", $exeName)
@@ -105,8 +126,10 @@ if ($Force) { $cfgArgs += "--force" }
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if ($Fastboot.Count) {
+  # Warm only what this install wrapped. Servers wrapped earlier already have their caches, and
+  # warming them again just waits out their timeouts when they run elsewhere.
   Write-Host "  warming fastboot caches (first start of each server) ..."
-  & bun (Join-Path $dst "fastboot\fbctl.ts") warm
+  & bun (Join-Path $dst "fastboot\fbctl.ts") warm @Fastboot
 }
 
 Write-Host "FastTerm MCP installed. Open a new Claude Code (or Codex) session; fastterm starts with it." -ForegroundColor Green

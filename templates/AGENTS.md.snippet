@@ -1,6 +1,6 @@
 ## FastTerm MCP (fast shell and search)
 
 - Use the `fastterm` MCP server's `run` tool for shell commands, including builds, tests, and other long-running jobs. Use `shell: "direct"` for literal `ls`, `la`, `ll`, `pwd`, `cat`, `head`, and `tail`; choose Bash or PowerShell for shell syntax, and `argv` for literal executable arguments. Batch independent commands with `commands`; `raw: true` bypasses RTK.
-- Use `background: true` when a command can run while you do other work; retrieve the result with `job_id`. Run synchronously when you need its output for the next step.
+- Use `background: true` for work that can run while you do other things (builds, test suites, downloads). The job gets its own shell that starts in the current directory: it does not block or change the persistent shell, it does not see variables exported there, and its default timeout is 1 h. Fetch the result with `job_id` and `wait_ms` (up to 100000) to wait for it in one call instead of polling. Codex ends an MCP tool call after 300 s by default, so run anything that may take longer than about 4 minutes in the background; a synchronous command also times out after 120 s unless you set `timeout_ms`.
 - For searches, prefer `fastterm`'s `grep` / `glob` (ripgrep; batch several via `queries`), `tree` for a project overview, and `outline` for symbols with line numbers.
 - If FastTerm cannot support a required interaction or sandbox constraint, explain the blocker before switching to another shell tool. FastTerm runs commands directly on the machine, outside Codex's sandbox.

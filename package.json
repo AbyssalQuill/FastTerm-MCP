@@ -1,6 +1,6 @@
 {
   "name": "fastterm-mcp",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "A warm, always-ready terminal MCP server for Claude Code and Codex on Windows",
   "scripts": {

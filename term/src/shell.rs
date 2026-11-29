@@ -389,21 +389,7 @@ fn bash_socket(
 }
 
 fn native_cwd(path: &str) -> PathBuf {
-    if cfg!(windows) {
-        let p = path.as_bytes();
-        if p.first() == Some(&b'/')
-            && p.get(1).is_some_and(u8::is_ascii_alphabetic)
-            && (p.len() == 2 || p.get(2) == Some(&b'/'))
-        {
-            return format!(
-                "{}:/{}",
-                p[1].to_ascii_uppercase() as char,
-                path.get(3..).unwrap_or("")
-            )
-            .into();
-        }
-    }
-    path.into()
+    crate::native_path(path).into_owned().into()
 }
 
 pub struct Session {
@@ -1089,6 +1075,30 @@ pub fn run_native_primary(root: &Path, args: &Value) -> Result<(String, bool)> {
         .map_or_else(|| root.to_path_buf(), |cwd| resolve(root, cwd));
     run_native(&cwd, args, timeout(args), MAX_OUT.saturating_sub(100))
         .map(|result| formatted(result, false, "process tree terminated"))
+}
+
+// A background shell command runs in a spare shell that starts in the current directory. The
+// persistent shell stays free for other calls, and a timeout only stops this one shell.
+pub fn run_isolated(cwd: &Path, args: &Value) -> Result<(String, bool)> {
+    let kind = Kind::of(args);
+    let cmd = string(args, "command")?;
+    let cwd_text = slash(cwd);
+    let directory = args["cwd"].as_str().unwrap_or(&cwd_text);
+    let condensed = rewrite(cmd, kind, flag(args, "raw"));
+    let pool = pool(kind);
+    let mut session = pool.take()?;
+    pool.prepare(0);
+    let result = session.run(
+        condensed.as_deref().unwrap_or(cmd),
+        Some(directory),
+        timeout(args),
+        MAX_OUT.saturating_sub(100),
+    )?;
+    Ok(formatted(
+        result,
+        condensed.is_some(),
+        "background shell stopped",
+    ))
 }
 
 pub fn run_batch(cwd: &Path, args: &Value) -> Result<(String, bool)> {

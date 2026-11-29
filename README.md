@@ -273,7 +273,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -InstallDeps
 <table>
 <thead><tr><th align="center">工具</th><th align="center">作用</th></tr></thead>
 <tbody>
-<tr><td align="left"><code>run</code></td><td align="left">在常驻的主 shell 里执行命令，<code>cd</code> 之类的状态会保留下来；也可以通过 <code>commands</code> 并行执行多条命令。装了 RTK 时输出会被压缩，传 <code>raw: true</code> 可以跳过压缩。</td></tr>
+<tr><td align="left"><code>run</code></td><td align="left">在常驻的主 shell 里执行命令，<code>cd</code> 之类的状态会保留下来；也可以通过 <code>commands</code> 并行执行多条命令，用 <code>shell: "direct"</code> 免 shell 读文件，或用 <code>background: true</code> 放到后台。装了 RTK 时输出会被压缩，传 <code>raw: true</code> 可以跳过压缩。</td></tr>
 <tr><td align="left"><code>grep</code></td><td align="left">用 ripgrep 搜索，选项和内置 Grep 相同。<code>queries</code> 可以在一次调用里做多次搜索。</td></tr>
 <tr><td align="left"><code>glob</code></td><td align="left">按内置 Glob 的规则找文件，最新的排在前面。<code>queries</code> 可以一次传多个模式。</td></tr>
 <tr><td align="left"><code>outline</code></td><td align="left">列出 ts、js、py、java、c、cpp、cs、go、rs、md、css、sh 和 ps1 文件里的符号和行号，方便只读需要的那一段。</td></tr>
@@ -281,7 +281,9 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -InstallDeps
 </tbody>
 </table>
 
-　　See the [FastTerm 1.1 command guide](term/README.md) for direct reads, native `argv` on Windows and Linux, background jobs, and end-to-end Claude Code timing.
+　　`run.commands` 里的一项也可以直接启动程序：`{"argv":["git","status","--short"],"cwd":"C:/path/to/repo"}`。每个参数都原样传入，超时时会结束整棵进程树；脚本和管道仍然用原来的 `command` 和 `shell` 字段。
+
+　　`ls`、`cat`、`head` 这类只读命令可以加 `shell: "direct"`，不启动 shell，在服务器进程里直接执行，大约 1 ms 返回。编译和测试可以加 `background: true` 放到后台，它会在一个单独的 shell 里跑，不堵主 shell；之后用 `job_id` 加 `wait_ms` 取结果，一次调用就能等到跑完。这几种用法的细节见 [FastTerm 命令指南](term/README.md)。
 
 　　`run`、`grep` 和 `glob` 标记为始终加载，Claude 调用它们之前不用先走一趟 ToolSearch。
 

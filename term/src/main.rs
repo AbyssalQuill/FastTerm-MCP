@@ -238,13 +238,13 @@ fn tool_list() -> Value {
         "limit":{"type":"number"}, "offset":{"type":"number"}
     });
     glob["queries"] = json!({"type":"array","items":{"type":"object","properties":glob}});
-    let read_only = json!({"readOnlyHint":true,"openWorldHint":false});
+    let read_only = json!({"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false});
     json!([
-        {"name":"grep","description":"Search for text with ripgrep syntax, ignore rules, and batched queries. Defaults to matching paths.",
+        {"name":"grep","title":"Search files (ripgrep)","description":"Search for text with ripgrep syntax, ignore rules, and batched queries. Defaults to matching paths.",
          "inputSchema":{"type":"object","properties":grep},"annotations":read_only,"_meta":{"anthropic/alwaysLoad":true}},
-        {"name":"glob","description":"Find files by glob with ignore rules, pagination, and batched queries.",
+        {"name":"glob","title":"Find files by glob","description":"Find files by glob with ignore rules, pagination, and batched queries.",
          "inputSchema":{"type":"object","properties":glob},"annotations":read_only,"_meta":{"anthropic/alwaysLoad":true}},
-        {"name":"run","description":"Run persistent Bash or PowerShell commands, or use shell:direct for shell-free ls, la, ll, pwd, cat, head, tail, true, and false. Batch independent jobs with commands; argv starts an executable without a shell. background:true returns a job ID at once and runs the job in its own shell (it starts in the current directory and leaves the persistent shell free; default timeout 1 h); fetch the result with job_id, adding wait_ms to wait for it. Set raw to bypass RTK.",
+        {"name":"run","title":"Run shell commands","description":"Run persistent Bash or PowerShell commands, or use shell:direct for shell-free ls, la, ll, pwd, cat, head, tail, true, and false. Batch independent jobs with commands; argv starts an executable without a shell. background:true returns a job ID at once and runs the job in its own shell (it starts in the current directory and leaves the persistent shell free; default timeout 1 h); fetch the result with job_id, adding wait_ms to wait for it. Set raw to bypass RTK.",
          "inputSchema":{"type":"object","properties":{
             "command":{"type":"string"}, "commands":{"type":"array","items":{"anyOf":[{"type":"string"},
                 {"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string"},
@@ -257,14 +257,14 @@ fn tool_list() -> Value {
             "background":{"type":"boolean","description":"Return a job ID immediately and run the job in its own shell; it does not block or change the persistent shell."},
             "job_id":{"type":"integer","minimum":1,"description":"Fetch a background job's status or its completed result."},
             "wait_ms":{"type":"integer","minimum":0,"maximum":100000,"description":"With job_id: wait up to this long for the job to finish before replying."}
-         }},"annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true},"_meta":{"anthropic/alwaysLoad":true}},
-        {"name":"outline","description":"List source symbols or document headings with line numbers.",
-         "inputSchema":{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"}},
-             "max_symbols":{"type":"number"}},"required":["paths"]},"annotations":read_only,
+         }},"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true},"_meta":{"anthropic/alwaysLoad":true}},
+        {"name":"outline","title":"File symbol outline","description":"List source symbols or document headings with line numbers.",
+         "inputSchema":{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Absolute file paths."},
+             "max_symbols":{"type":"number","description":"Per file, default 200."}},"required":["paths"]},"annotations":read_only,
          "_meta":{"anthropic/searchHint":"file outline symbols functions classes line numbers structure"}},
-        {"name":"tree","description":"Show a compact directory overview grouped by file counts and extensions, ignoring .git and node_modules.",
-         "inputSchema":{"type":"object","properties":{"path":{"type":"string"},"depth":{"type":"number"},
-             "max_lines":{"type":"number"}},"required":["path"]},"annotations":read_only,
+        {"name":"tree","title":"Directory overview","description":"Show a compact directory overview grouped by file counts and extensions, ignoring .git and node_modules.",
+         "inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Absolute directory path."},"depth":{"type":"number","description":"Folder depth to expand, default 3."},
+             "max_lines":{"type":"number","description":"Default 200."}},"required":["path"]},"annotations":read_only,
          "_meta":{"anthropic/searchHint":"directory tree project structure overview folders file counts"}}
     ])
 }
@@ -432,4 +432,55 @@ fn main() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exposes_the_five_documented_tools() {
+        let tools = tool_list();
+        let names: Vec<&str> = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["grep", "glob", "run", "outline", "tree"]);
+    }
+
+    #[test]
+    fn every_tool_declares_title_schema_and_annotations() {
+        for tool in tool_list().as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            assert!(tool["title"].is_string(), "{name}: missing title");
+            assert!(tool["description"].is_string(), "{name}: missing description");
+            assert_eq!(tool["inputSchema"]["type"], "object", "{name}: inputSchema");
+            let notes = &tool["annotations"];
+            for hint in ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] {
+                assert!(notes[hint].is_boolean(), "{name}: missing {hint}");
+            }
+        }
+    }
+
+    #[test]
+    fn required_fields_exist_in_properties() {
+        for tool in tool_list().as_array().unwrap() {
+            let schema = &tool["inputSchema"];
+            for field in schema["required"].as_array().into_iter().flatten() {
+                let field = field.as_str().unwrap();
+                assert!(schema["properties"].get(field).is_some(), "{}: {field}", tool["name"]);
+            }
+        }
+    }
+
+    #[test]
+    fn only_run_is_marked_destructive() {
+        for tool in tool_list().as_array().unwrap() {
+            let run = tool["name"] == "run";
+            assert_eq!(tool["annotations"]["destructiveHint"], run, "{}", tool["name"]);
+            assert_eq!(tool["annotations"]["readOnlyHint"], !run, "{}", tool["name"]);
+        }
+    }
 }

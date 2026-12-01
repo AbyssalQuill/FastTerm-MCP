@@ -342,6 +342,8 @@ const GLOB_PROPS = {
 const TOOLS = [
   {
     name: "grep",
+    title: "Search files (ripgrep)",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description:
       "Fast ripgrep search, same options as the built-in Grep but ~10x lower latency (no per-call dispatch overhead). Put several searches in `queries` to run them in parallel in one call. Respects .gitignore, includes hidden files, skips .git.",
     _meta: { "anthropic/alwaysLoad": true },
@@ -352,6 +354,8 @@ const TOOLS = [
   },
   {
     name: "glob",
+    title: "Find files by glob",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description:
       "Fast file finder, same pattern semantics as the built-in Glob (newest first) but ~10x lower latency. Put several patterns in `queries` to run them in parallel. Respects .gitignore unless no_ignore.",
     _meta: { "anthropic/alwaysLoad": true },
@@ -362,6 +366,8 @@ const TOOLS = [
   },
   {
     name: "run",
+    title: "Run shell commands",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description:
       "Fast shell: run commands in persistent, already-warm Git Bash or PowerShell 7 (~10ms bash, ~100ms pwsh vs ~1s+ for a fresh shell). " +
       "`command` runs in the stateful primary shell (cd/env/functions persist). `commands` runs several in parallel in ONE call (fresh warm shells starting in the primary's cwd; their state is discarded) - use it to batch independent checks. " +
@@ -386,6 +392,8 @@ const TOOLS = [
   },
   {
     name: "outline",
+    title: "File symbol outline",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: "List symbols (functions, classes, types, headings) with line numbers for one or more files, so you can Read only the relevant ranges. Supports ts/js/py/java/c/cpp/cs/go/rs/md/css/sh/ps1.",
     _meta: { "anthropic/searchHint": "file outline symbols functions classes line numbers structure" },
     inputSchema: {
@@ -399,6 +407,8 @@ const TOOLS = [
   },
   {
     name: "tree",
+    title: "Directory overview",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: "Compact directory overview: folders sorted by size with file counts, small folders list files, big ones summarize by extension. Respects .gitignore; skips node_modules and .git. Cheaper than Glob '**/*' for orienting in a project.",
     _meta: { "anthropic/searchHint": "directory tree project structure overview folders file counts" },
     inputSchema: {

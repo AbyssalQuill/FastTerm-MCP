@@ -5,6 +5,7 @@
   "description": "A warm, always-ready terminal MCP server for Claude Code and Codex on Windows",
   "scripts": {
     "status": "bun setup/configure.ts status",
+    "test:unit": "cargo test --locked --manifest-path term/Cargo.toml && bun test term/server.test.ts",
     "test": "cargo build --locked --release --manifest-path term/Cargo.toml && python term/verify.py",
     "fb:list": "bun fastboot/fbctl.ts list",
     "fb:warm": "bun fastboot/fbctl.ts warm"

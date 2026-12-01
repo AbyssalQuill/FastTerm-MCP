@@ -8,6 +8,7 @@
   <img src="https://img.shields.io/badge/server-Rust-15161A?style=flat-square" alt="Rust server">
   <img src="https://img.shields.io/badge/works%20with-Claude%20Code-D97757?style=flat-square" alt="Claude Code">
   <img src="https://img.shields.io/badge/works%20with-Codex-15161A?style=flat-square" alt="Codex">
+  <a href="https://m8ven.ai/mcp/abyssalquill/fastterm-mcp?s=readme"><img src="https://m8ven.ai/badge/mcp/abyssalquill/fastterm-mcp" alt="M8ven Score"></a>
 </p>
 
 <p align="center">

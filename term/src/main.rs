@@ -2,6 +2,7 @@ mod cache;
 mod files;
 #[cfg(windows)]
 mod native_windows;
+mod rtk;
 mod search;
 mod shell;
 
@@ -11,7 +12,11 @@ use std::{
     env,
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, LazyLock, Mutex, mpsc},
+    sync::{
+        Arc, Condvar, LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -24,16 +29,17 @@ static MAX_OUT: LazyLock<usize> =
     LazyLock::new(|| env_number("TERM_MAX_OUT", 30_000, 10_000_000).max(256));
 static TOOLS: LazyLock<Value> = LazyLock::new(tool_list);
 static JOBS: LazyLock<Mutex<Jobs>> = LazyLock::new(|| Mutex::new(Jobs::default()));
-// Signalled whenever a background job stores its result, so a poll with wait_ms can return
-// the moment the job finishes instead of making the agent poll again.
 static JOB_DONE: Condvar = Condvar::new();
+static SPARES_PRIMED: AtomicBool = AtomicBool::new(false);
 
-// A background job is started so the agent can keep working, which usually means a build or a
-// test run. The usual 120 s default would stop those, so a job without timeout_ms gets an hour.
 const BACKGROUND_TIMEOUT_MS: u64 = 3_600_000;
-// A client gives up on a tool call after its own limit: Codex after 300 s by default, Claude
-// Code after MCP_TOOL_TIMEOUT (often set to 120 s). A single wait stays below both.
 const MAX_WAIT_MS: usize = 100_000;
+
+fn ensure_spares_primed() {
+    if !SPARES_PRIMED.swap(true, Ordering::AcqRel) {
+        shell::prime_all_spares();
+    }
+}
 
 #[derive(Default)]
 struct Jobs {
@@ -74,7 +80,6 @@ impl Jobs {
     }
 }
 
-// Answer a job_id poll. With wait_ms the reply waits until the job finishes or the wait ends.
 fn poll_job(id: Value, args: &Value) {
     let Some(job) = args["job_id"].as_u64().filter(|&job| job > 0) else {
         send_tool(id, Err("Provide a positive integer job_id.".into()));
@@ -105,6 +110,7 @@ fn poll_job(id: Value, args: &Value) {
 enum Reply {
     Now(Value),
     Job(u64),
+    Warmup,
 }
 
 impl Reply {
@@ -117,6 +123,7 @@ impl Reply {
                 }
                 JOB_DONE.notify_all();
             }
+            Self::Warmup => {}
         }
     }
 }
@@ -155,8 +162,6 @@ fn slash(path: &Path) -> String {
     }
 }
 
-// Git Bash spells C:\x as /c/x. Read as a Windows path, /c/x would mean \c\x on the current
-// drive, which is never what an agent that just used Git Bash means.
 fn native_path(path: &str) -> std::borrow::Cow<'_, str> {
     let p = path.as_bytes();
     if cfg!(windows)
@@ -244,7 +249,7 @@ fn tool_list() -> Value {
          "inputSchema":{"type":"object","properties":grep},"annotations":read_only,"_meta":{"anthropic/alwaysLoad":true}},
         {"name":"glob","title":"Find files by glob","description":"Find files by glob with ignore rules, pagination, and batched queries.",
          "inputSchema":{"type":"object","properties":glob},"annotations":read_only,"_meta":{"anthropic/alwaysLoad":true}},
-        {"name":"run","title":"Run shell commands","description":"Run persistent Bash or PowerShell commands, or use shell:direct for shell-free ls, la, ll, pwd, cat, head, tail, true, and false. Batch independent jobs with commands; argv starts an executable without a shell. background:true returns a job ID at once and runs the job in its own shell (it starts in the current directory and leaves the persistent shell free; default timeout 1 h); fetch the result with job_id, adding wait_ms to wait for it. Set raw to bypass RTK.",
+        {"name":"run","title":"Run shell commands","description":"Run persistent Bash or PowerShell commands, or use shell:direct for shell-free ls, la, ll, pwd, cat, head, tail, echo, wc, which, true, and false. Batch independent jobs with commands; argv starts an executable without a shell. background:true returns a job ID at once and runs the job in its own shell (it starts in the current directory and leaves the persistent shell free; default timeout 1 h); fetch the result with job_id, adding wait_ms to wait for it. Set raw to bypass RTK.",
          "inputSchema":{"type":"object","properties":{
             "command":{"type":"string"}, "commands":{"type":"array","items":{"anyOf":[{"type":"string"},
                 {"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string"},
@@ -272,27 +277,22 @@ fn tool_list() -> Value {
 fn primary(kind: shell::Kind, cwd: Arc<Mutex<PathBuf>>, initial: PathBuf) -> mpsc::Sender<Request> {
     let (tx, rx) = mpsc::channel::<Request>();
     thread::spawn(move || {
-        // Start the shell before the first call, but only after the client's other MCP
-        // servers have had a moment to connect: starting shells at once slowed them all.
-        // PowerShell also compiles its command path on first use, so it runs one no-op.
-        let first = match rx.recv_timeout(Duration::from_millis(2500)) {
-            Ok(request) => Some(request),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-        };
         let mut session = None;
-        if first.is_none() {
-            session = shell::prestart(kind);
-            if kind == shell::Kind::Pwsh && session.is_some() {
-                let _ = shell::run_primary(
-                    kind,
-                    &mut session,
-                    &json!({"command": "'warm'", "raw": true}),
-                );
+        for (reply, args) in rx {
+            if matches!(reply, Reply::Warmup) {
+                if session.is_none() {
+                    session = shell::prestart(kind);
+                    if kind == shell::Kind::Pwsh && session.is_some() {
+                        let _ = shell::run_primary(
+                            kind,
+                            &mut session,
+                            &json!({"command": "'warm'", "raw": true}),
+                        );
+                    }
+                }
+                ensure_spares_primed();
+                continue;
             }
-        }
-        let mut primed = false;
-        for (reply, args) in first.into_iter().chain(rx) {
             let result = shell::run_primary(kind, &mut session, &args);
             if kind == shell::Kind::Bash {
                 *cwd.lock().unwrap() = session
@@ -301,10 +301,7 @@ fn primary(kind: shell::Kind, cwd: Arc<Mutex<PathBuf>>, initial: PathBuf) -> mps
                     .unwrap_or_else(|| initial.clone());
             }
             reply.finish(result);
-            if !primed && kind == shell::Kind::Bash {
-                primed = true;
-                shell::prime_bash_spares();
-            }
+            ensure_spares_primed();
         }
     });
     tx
@@ -322,6 +319,8 @@ fn main() -> io::Result<()> {
     let cwd = Arc::new(Mutex::new(initial.clone()));
     let bash = primary(shell::Kind::Bash, cwd.clone(), initial.clone());
     let pwsh = primary(shell::Kind::Pwsh, cwd.clone(), initial);
+    let mut warmed = false;
+
     for line in io::stdin().lock().lines() {
         let line = line?;
         let request: Value = match serde_json::from_str(&line) {
@@ -337,6 +336,19 @@ fn main() -> io::Result<()> {
                 continue;
             }
         };
+        if request.get("method").and_then(Value::as_str) == Some("notifications/initialized") {
+            if !warmed {
+                warmed = true;
+                let b = bash.clone();
+                let p = pwsh.clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(80));
+                    let _ = b.send((Reply::Warmup, Value::Null));
+                    let _ = p.send((Reply::Warmup, Value::Null));
+                });
+            }
+            continue;
+        }
         let Some(id) = request.get("id").cloned() else {
             continue;
         };
@@ -389,8 +401,6 @@ fn main() -> io::Result<()> {
                 };
                 let kind = shell::Kind::of(&args);
                 let native = args.get("argv").is_some();
-                // Background shell commands run in a spare shell instead, so a long build
-                // neither holds up later commands nor resets the persistent shell on timeout.
                 if name == "run"
                     && !parallel
                     && !native
@@ -408,7 +418,7 @@ fn main() -> io::Result<()> {
                     continue;
                 }
                 let root = cwd.lock().unwrap().clone();
-                thread::spawn(move || {
+                let work = move || {
                     let result = match name.as_str() {
                         "run" if parallel => shell::run_batch(&root, &args),
                         "run" if native => shell::run_native_primary(&root, &args),
@@ -422,7 +432,13 @@ fn main() -> io::Result<()> {
                         _ => Err(format!("Unknown tool: {name}")),
                     };
                     reply.finish(result);
-                });
+                    ensure_spares_primed();
+                };
+                if background || native {
+                    thread::spawn(work);
+                } else {
+                    rayon::spawn(work);
+                }
             }
             _ => send(
                 id,

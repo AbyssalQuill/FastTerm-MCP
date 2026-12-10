@@ -9,7 +9,7 @@ use serde_json::json;
 #[cfg(windows)]
 use std::io::BufRead;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashSet, VecDeque},
     env,
     io::{self, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
@@ -92,22 +92,69 @@ static PWSH_WORKER: LazyLock<String> = LazyLock::new(|| {
     STANDARD.encode(bytes)
 });
 static BASH_PATH: LazyLock<Option<std::ffi::OsString>> = LazyLock::new(|| {
-    let mut dirs = vec![GIT_ROOT.join("usr/bin"), GIT_ROOT.join("mingw64/bin")];
-    dirs.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
-    env::join_paths(dirs).ok()
+    let mut ssd_dirs = Vec::new();
+    let mut hdd_dirs = Vec::new();
+    let mut seen = HashSet::new();
+
+    let raw_path = env::var_os("PATH").unwrap_or_default();
+    let candidates = [GIT_ROOT.join("usr/bin"), GIT_ROOT.join("mingw64/bin")]
+        .into_iter()
+        .chain(env::split_paths(&raw_path));
+
+    for dir in candidates {
+        let s = dir.to_string_lossy();
+        let trimmed = s.trim().trim_end_matches(['\\', '/']);
+        // Skip empty or bare drive-relative entries like "C:"
+        if trimmed.is_empty() || (trimmed.len() == 2 && trimmed.as_bytes()[1] == b':') {
+            continue;
+        }
+        let key = if cfg!(windows) {
+            trimmed.to_ascii_lowercase()
+        } else {
+            trimmed.to_owned()
+        };
+        if !seen.insert(key.clone()) || !dir.is_dir() {
+            continue;
+        }
+        if cfg!(windows) && (key.starts_with("d:") || key.starts_with("e:")) {
+            hdd_dirs.push(dir);
+        } else {
+            ssd_dirs.push(dir);
+        }
+    }
+    ssd_dirs.extend(hdd_dirs);
+    env::join_paths(ssd_dirs).ok()
 });
-static RTK: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
-    env::var_os("TERM_RTK")
+static RTK_ENABLED: LazyLock<bool> = LazyLock::new(|| {
+    let enabled_by_env = env::var_os("TERM_RTK").is_none_or(|v| v != "0" && v != "false");
+    let has_rtk = env::var_os("TERM_RTK")
+        .filter(|v| v != "1" && v != "0" && v != "true" && v != "false")
         .map(PathBuf::from)
         .or_else(|| which::which("rtk").ok())
+        .is_some();
+    enabled_by_env && has_rtk
 });
-static RTK_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+
+static BASH_STATEFUL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r"(^|[;&|(]\s*|\s)(git|gh|ls|tree|find|rg|diff|npm|npx|pnpm|bun|bunx|yarn|cargo|pytest|mypy|ruff|tsc|eslint|prettier|jest|vitest|playwright|next|docker|kubectl|go|dotnet|curl|wget|wc|pip|prisma|psql|aws)\b",
-).unwrap()
+        r"\b(export|unset|alias|unalias|declare|typeset|readonly|source|trap|shopt|umask|ulimit|exec)\b|(^|[;&|]\s*)\.\s+|[A-Za-z_][A-Za-z0-9_]*\s*\(\s*\)|(^|[;&|]\s*)[A-Za-z_][A-Za-z0-9_]*=",
+    )
+    .unwrap()
 });
-static RTK_CACHE: LazyLock<Mutex<HashMap<String, String>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static PWSH_STATEFUL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(\$env:|\$global:|\bImport-Module\b|\bRemove-Module\b|\bSet-Alias\b|\bNew-Alias\b|\bSet-Item\s+Env:|\bRemove-Item\s+Env:|\[Environment\]::SetEnvironmentVariable)",
+    )
+    .unwrap()
+});
+
+fn can_recycle_session(cmd: &str, kind: Kind) -> bool {
+    match kind {
+        Kind::Bash => !BASH_STATEFUL_RE.is_match(cmd),
+        Kind::Pwsh => !PWSH_STATEFUL_RE.is_match(cmd),
+        Kind::Direct => false,
+    }
+}
 
 // Windows only permits the handle-list entries to be supplied as inheritable.
 // Keep their lifetime disjoint from other child creation in this process.
@@ -119,43 +166,10 @@ fn spawn(command: &mut Command) -> io::Result<Child> {
 }
 
 fn rewrite(command: &str, kind: Kind, raw: bool) -> Option<String> {
-    if raw || kind == Kind::Pwsh || command.contains('\n') || !RTK_WORDS.is_match(command) {
+    if raw || kind != Kind::Bash || !*RTK_ENABLED {
         return None;
     }
-    if let Some(v) = RTK_CACHE.lock().unwrap().get(command) {
-        return (!v.is_empty()).then(|| v.clone());
-    }
-    let output = RTK.as_ref().and_then(|exe| {
-        let mut builder = Command::new(exe);
-        let child = spawn(
-            hidden(&mut builder)
-                .args(["rewrite", command])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null()),
-        )
-        .ok()?;
-        #[cfg(windows)]
-        let mut child = child;
-        #[cfg(windows)]
-        let _job = attach(&mut child).ok()?;
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            let _ = tx.send(child.wait_with_output());
-        });
-        rx.recv_timeout(Duration::from_secs(3)).ok()?.ok()
-    });
-    let result = output
-        .filter(|out| matches!(out.status.code(), Some(0 | 3)))
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .map(|out| out.trim().to_owned())
-        .filter(|out| !out.is_empty() && out != command);
-    let mut cache = RTK_CACHE.lock().unwrap();
-    if cache.len() >= 500 {
-        cache.clear();
-    }
-    cache.insert(command.into(), result.clone().unwrap_or_default());
-    result
+    crate::rtk::rewrite_command(command)
 }
 
 fn hidden(command: &mut Command) -> &mut Command {
@@ -193,8 +207,6 @@ fn new_process_group(command: &mut Command) {
 
 #[cfg(unix)]
 fn child_exited(child: &Child, nonblocking: bool) -> io::Result<bool> {
-    // Leave the child waitable until its group is closed; reaping first could
-    // allow another process to acquire the ID used for group termination.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     let flags = libc::WEXITED | libc::WNOWAIT | if nonblocking { libc::WNOHANG } else { 0 };
     loop {
@@ -274,8 +286,6 @@ fn output_pipe(kind: Kind) -> io::Result<(io::PipeReader, io::PipeWriter)> {
         use windows_sys::Win32::System::Pipes::CreatePipe;
         let mut read = std::ptr::null_mut();
         let mut write = std::ptr::null_mut();
-        // The pipe starts non-inheritable; Command redirects only the write
-        // handle to its child. Successful calls transfer both handles to Rust.
         if unsafe { CreatePipe(&mut read, &mut write, std::ptr::null(), 65_536) } != 0 {
             let read = unsafe { OwnedHandle::from_raw_handle(read) };
             let write = unsafe { OwnedHandle::from_raw_handle(write) };
@@ -286,11 +296,6 @@ fn output_pipe(kind: Kind) -> io::Result<(io::PipeReader, io::PipeWriter)> {
     io::pipe()
 }
 
-// Define the completion function once. The user's eval remains at top level so
-// Bash declarations, functions, and working-directory changes persist.
-// Only unusual MSYS paths (such as /tmp) need `pwd -W`: its command substitution
-// forks, which costs about 40 ms, so it runs once per directory. A PWD inherited
-// in Windows form (C:/...) is already native.
 const BASH_REPORT: &str = r#"__fastterm_report() {
     local __ft_cwd=$PWD
     if [[ ${OSTYPE-} == msys* || ${OSTYPE-} == cygwin* ]]; then
@@ -308,11 +313,6 @@ const BASH_REPORT: &str = r#"__fastterm_report() {
 }
 "#;
 
-// Bash on Windows waits for pipe input by polling with growing sleeps, so a
-// command sent after an idle spell sat unread for 8-11 ms. On a loopback socket
-// it wakes at once. Each job arrives as `marker NUL command NUL`; the one-pass
-// loop keeps a stray `break` or `continue` in the command away from this loop,
-// and the command's stdin is /dev/null instead of the control channel.
 const BASH_LOOP: &str = r#"while IFS= builtin read -r -d '' -u "$__ft_fd" __ft_mark && IFS= builtin read -r -d '' -u "$__ft_fd" __ft_cmd; do
     for __ft_once in 1; do builtin eval -- "$__ft_cmd"; done </dev/null
     __fastterm_report "$?" "$__ft_mark"
@@ -330,8 +330,6 @@ fn token() -> String {
         .collect()
 }
 
-// Asks Bash to connect back over /dev/tcp and prove the token. Falls back to
-// stdin (the returned None) when the socket is off, refused, or not supported.
 fn bash_socket(
     input: &mut ChildStdin,
     rx: &mpsc::Receiver<Vec<u8>>,
@@ -374,7 +372,6 @@ fn bash_socket(
             match rx.try_recv() {
                 Ok(chunk) => pending.extend(chunk),
                 Err(mpsc::TryRecvError::Empty) => break,
-                // Bash already exited; the first command reports it and restarts the shell.
                 Err(mpsc::TryRecvError::Disconnected) => return None,
             }
         }
@@ -463,7 +460,7 @@ struct RunResult {
 }
 
 impl Session {
-    fn start(kind: Kind, socket: bool) -> Result<Self> {
+    fn start(kind: Kind, socket: bool, persistent: bool) -> Result<Self> {
         let mut command = match kind {
             Kind::Bash => {
                 let mut cmd = Command::new(&*BASH);
@@ -481,10 +478,13 @@ impl Session {
                     "-NoLogo",
                     "-NoProfile",
                     "-NonInteractive",
+                    "-OutputFormat",
+                    "Text",
                     "-EncodedCommand",
                     &PWSH_WORKER,
                 ])
-                .env("TERM", "dumb");
+                .env("TERM", "dumb")
+                .env("FT_ISOLATED", if persistent { "0" } else { "1" });
                 cmd
             }
             Kind::Direct => unreachable!("direct commands do not start a shell"),
@@ -512,13 +512,12 @@ impl Session {
         })?;
         let job = attach(&mut child)
             .map_err(|e| format!("Couldn't isolate the shell process tree: {e}"))?;
-        // Drop the command's copy of the write ends before reading the pipe.
         drop(command);
         let mut input = child.stdin.take().unwrap();
         let (tx, rx) = mpsc::sync_channel(16);
         thread::spawn(move || {
             let mut pipe = read;
-            let mut buffer = vec![0; if kind == Kind::Bash { 32_768 } else { 8192 }];
+            let mut buffer = vec![0; if kind == Kind::Bash { 32_768 } else { 16_384 }];
             loop {
                 match pipe.read(&mut buffer) {
                     Ok(0) => break,
@@ -533,13 +532,11 @@ impl Session {
             input
                 .write_all(BASH_REPORT.as_bytes())
                 .map_err(|e| format!("Bash initialization failed: {e}"))?;
-            // Only the long-lived primary sits idle between calls; a single-use batch
-            // shell runs one command right away, so it skips the socket handshake.
             if socket {
                 channel = bash_socket(&mut input, &rx, &mut pending);
             }
         }
-        Ok(Self {
+        let mut session = Self {
             child,
             job: Some(job),
             input,
@@ -549,7 +546,12 @@ impl Session {
             sequence: 0,
             pending,
             cwd: None,
-        })
+        };
+        if kind == Kind::Pwsh && !persistent {
+            // Pre-JIT the PowerShell command pipeline for pooled workers so their first real batch job runs in ~0.5 ms
+            let _ = session.run("'warm'", None, Duration::from_secs(10), 128);
+        }
+        Ok(session)
     }
 
     fn alive(&mut self) -> bool {
@@ -584,7 +586,6 @@ impl Session {
                 if self.socket.is_some() {
                     format!("{}\0{body}\0", &marker[1..])
                 } else {
-                    // stdin carries the protocol here, so a command that reads stdin gets /dev/null.
                     format!(
                         "{body} </dev/null; __fastterm_report \"$?\" {}\n",
                         &marker[1..]
@@ -702,7 +703,6 @@ impl Drop for Session {
     }
 }
 
-// Short commands finish in well under a millisecond, so show hundredths below 10 ms.
 fn ms_text(ms: f64) -> String {
     if ms < 10.0 {
         format!("{ms:.2}")
@@ -740,9 +740,8 @@ fn timeout(args: &Value) -> Duration {
     Duration::from_millis(number(args, "timeout_ms", 120_000).min(86_400_000) as u64)
 }
 
-// Start a primary shell ahead of its first command (the server does this at launch).
 pub fn prestart(kind: Kind) -> Option<Session> {
-    Session::start(kind, true).ok()
+    Session::start(kind, true, true).ok()
 }
 
 pub fn run_primary(
@@ -753,7 +752,7 @@ pub fn run_primary(
     let cmd = string(args, "command")?;
     if session.as_mut().is_none_or(|s| !s.alive()) || flag(args, "restart") {
         drop(session.take());
-        *session = Some(Session::start(kind, true)?);
+        *session = Some(Session::start(kind, true, true)?);
     }
     let condensed = rewrite(cmd, kind, flag(args, "raw"));
     let r = session.as_mut().unwrap().run(
@@ -770,7 +769,7 @@ pub fn run_primary(
 
 struct Pool {
     clean: Mutex<Vec<Session>>,
-    filling: Mutex<()>,
+    active_fillers: AtomicUsize,
     kind: Kind,
     size: AtomicUsize,
     adaptive: bool,
@@ -778,25 +777,67 @@ struct Pool {
 
 impl Pool {
     fn fill(&'static self) {
-        thread::spawn(move || {
-            let Ok(_token) = self.filling.try_lock() else {
+        let max_fillers = 2usize;
+        loop {
+            let cur = self.active_fillers.load(Ordering::Relaxed);
+            if cur >= max_fillers {
                 return;
-            };
-            loop {
-                if self.clean.lock().unwrap().len() >= self.size.load(Ordering::Relaxed) {
-                    break;
-                }
-                let Ok(session) = Session::start(self.kind, false) else {
-                    break;
-                };
-                self.clean.lock().unwrap().push(session);
             }
-        });
+            let have = self.clean.lock().unwrap().len();
+            let want = self.size.load(Ordering::Relaxed);
+            if have + cur >= want {
+                return;
+            }
+            if self
+                .active_fillers
+                .compare_exchange(cur, cur + 1, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+            {
+                thread::spawn(move || {
+                    loop {
+                        if self.clean.lock().unwrap().len() >= self.size.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let Ok(session) = Session::start(self.kind, true, false) else {
+                            break;
+                        };
+                        let mut guard = self.clean.lock().unwrap();
+                        if guard.len() < self.size.load(Ordering::Relaxed).max(4) {
+                            guard.push(session);
+                        } else {
+                            break;
+                        }
+                    }
+                    self.active_fillers.fetch_sub(1, Ordering::Release);
+                });
+            }
+        }
     }
 
     fn take(&'static self) -> Result<Session> {
-        let spare = self.clean.lock().unwrap().pop();
-        spare.map_or_else(|| Session::start(self.kind, false), Ok)
+        loop {
+            let candidate = self.clean.lock().unwrap().pop();
+            match candidate {
+                Some(mut s) => {
+                    if s.alive() {
+                        return Ok(s);
+                    }
+                }
+                None => return Session::start(self.kind, true, false),
+            }
+        }
+    }
+
+    fn put(&'static self, mut session: Session) {
+        if !session.alive() || !session.pending.is_empty() {
+            self.prepare(0);
+            return;
+        }
+        let cap = self.size.load(Ordering::Relaxed).max(4);
+        let mut guard = self.clean.lock().unwrap();
+        if guard.len() < cap {
+            guard.push(session);
+        }
     }
 
     fn prepare(&'static self, demand: usize) {
@@ -813,21 +854,22 @@ fn pool(kind: Kind) -> &'static Pool {
     static BASH_POOL: OnceLock<Pool> = OnceLock::new();
     static PWSH_POOL: OnceLock<Pool> = OnceLock::new();
     let (cell, key, size) = match kind {
-        Kind::Bash => (&BASH_POOL, "TERM_SPARES", 2),
-        Kind::Pwsh => (&PWSH_POOL, "TERM_PWSH_SPARES", 1),
+        Kind::Bash => (&BASH_POOL, "TERM_SPARES", 4),
+        Kind::Pwsh => (&PWSH_POOL, "TERM_PWSH_SPARES", 2),
         Kind::Direct => unreachable!("direct commands do not need a shell pool"),
     };
     cell.get_or_init(|| Pool {
         clean: Mutex::new(Vec::new()),
-        filling: Mutex::new(()),
+        active_fillers: AtomicUsize::new(0),
         kind,
         size: AtomicUsize::new(env_number(key, size, 16)),
         adaptive: env::var_os(key).is_none(),
     })
 }
 
-pub fn prime_bash_spares() {
+pub fn prime_all_spares() {
     pool(Kind::Bash).prepare(0);
+    pool(Kind::Pwsh).prepare(0);
 }
 
 fn native_spec<'a>(item: &'a Value, cwd: &Path) -> Result<(PathBuf, Vec<&'a str>)> {
@@ -877,8 +919,6 @@ fn native_spec<'a>(item: &'a Value, cwd: &Path) -> Result<(PathBuf, Vec<&'a str>
     Ok((path, args?))
 }
 
-// The parent attaches this worker to a kill-on-close Job before sending input.
-// Its executable then inherits that Job before it can launch other processes.
 #[cfg(windows)]
 pub fn native_worker() -> ! {
     let status = (|| -> Result<ExitStatus> {
@@ -1077,8 +1117,7 @@ pub fn run_native_primary(root: &Path, args: &Value) -> Result<(String, bool)> {
         .map(|result| formatted(result, false, "process tree terminated"))
 }
 
-// A background shell command runs in a spare shell that starts in the current directory. The
-// persistent shell stays free for other calls, and a timeout only stops this one shell.
+// Background shell jobs run in an isolated shell; clean stateless completions return to the pool.
 pub fn run_isolated(cwd: &Path, args: &Value) -> Result<(String, bool)> {
     let kind = Kind::of(args);
     let cmd = string(args, "command")?;
@@ -1087,13 +1126,19 @@ pub fn run_isolated(cwd: &Path, args: &Value) -> Result<(String, bool)> {
     let condensed = rewrite(cmd, kind, flag(args, "raw"));
     let pool = pool(kind);
     let mut session = pool.take()?;
-    pool.prepare(0);
+    let effective = condensed.as_deref().unwrap_or(cmd);
     let result = session.run(
-        condensed.as_deref().unwrap_or(cmd),
+        effective,
         Some(directory),
         timeout(args),
         MAX_OUT.saturating_sub(100),
     )?;
+    if !result.timed_out && result.code.is_some() && can_recycle_session(effective, kind) {
+        pool.put(session);
+    } else {
+        drop(session);
+        pool.prepare(0);
+    }
     Ok(formatted(
         result,
         condensed.is_some(),
@@ -1155,13 +1200,15 @@ pub fn run_batch(cwd: &Path, args: &Value) -> Result<(String, bool)> {
                 return direct::run(cwd, cmd, Some(directory), timeout(args), limit);
             }
             let condensed = rewrite(cmd, kind, flag(args, "raw"));
-            let mut session = pool(kind).take()?;
-            let result = session.run(
-                condensed.as_deref().unwrap_or(cmd),
-                Some(directory),
-                timeout(args),
-                limit,
-            )?;
+            let effective = condensed.as_deref().unwrap_or(cmd);
+            let p = pool(kind);
+            let mut session = p.take()?;
+            let result = session.run(effective, Some(directory), timeout(args), limit)?;
+            if !result.timed_out && result.code.is_some() && can_recycle_session(effective, kind) {
+                p.put(session);
+            } else {
+                drop(session);
+            }
             Ok(formatted(result, condensed.is_some(), "shell restarted"))
         })();
         let (body, error) = result.unwrap_or_else(|e| (format!("term error: {e}"), true));
@@ -1173,10 +1220,10 @@ pub fn run_batch(cwd: &Path, args: &Value) -> Result<(String, bool)> {
         commands.par_iter().enumerate().map(execute).collect()
     };
     if bash_count > 0 {
-        pool(Kind::Bash).prepare(bash_count.saturating_mul(2));
+        pool(Kind::Bash).prepare(bash_count.max(4));
     }
     if pwsh_count > 0 {
-        pool(Kind::Pwsh).prepare(pwsh_count);
+        pool(Kind::Pwsh).prepare(pwsh_count.max(2));
     }
     Ok((
         results

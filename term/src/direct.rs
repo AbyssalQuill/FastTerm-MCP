@@ -2,6 +2,7 @@ use super::{Output, RunResult, formatted, timeout};
 use crate::{MAX_OUT, Result, resolve, slash, string};
 use serde_json::Value;
 use std::{
+    env,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -237,6 +238,106 @@ impl Direct {
         self.cat(file, size.saturating_sub(position))
     }
 
+    fn wc(&mut self, args: &[String], cwd: &Path) -> io::Result<()> {
+        let mut lines_flag = false;
+        let mut words_flag = false;
+        let mut bytes_flag = false;
+        let mut options = true;
+        let mut files = Vec::new();
+        for arg in args {
+            match arg.as_str() {
+                "--" if options => options = false,
+                opt if options && opt.starts_with('-') && opt.len() > 1 => {
+                    for f in opt[1..].chars() {
+                        match f {
+                            'l' => lines_flag = true,
+                            'w' => words_flag = true,
+                            'c' => bytes_flag = true,
+                            _ => return Err(invalid(format!("Unsupported wc option: {opt}"))),
+                        }
+                    }
+                }
+                p => files.push(p),
+            }
+        }
+        if !lines_flag && !words_flag && !bytes_flag {
+            lines_flag = true;
+            words_flag = true;
+            bytes_flag = true;
+        }
+        if files.is_empty() {
+            return Err(invalid("Provide regular file paths for wc."));
+        }
+        let mut total_l = 0u64;
+        let mut total_w = 0u64;
+        let mut total_c = 0u64;
+        let mut buf = [0u8; 32_768];
+        for label in &files {
+            self.check()?;
+            let path = local(cwd, label)?;
+            let mut file = open_regular(&path).map_err(|e| at(&path, e))?;
+            let mut l = 0u64;
+            let mut w = 0u64;
+            let mut c = 0u64;
+            let mut in_word = false;
+            loop {
+                self.check()?;
+                let n = file.read(&mut buf).map_err(|e| at(&path, e))?;
+                if n == 0 {
+                    break;
+                }
+                c += n as u64;
+                if lines_flag {
+                    l += memchr::memchr_iter(b'\n', &buf[..n]).count() as u64;
+                }
+                if words_flag {
+                    for &b in &buf[..n] {
+                        let ws = b.is_ascii_whitespace();
+                        if !ws && !in_word {
+                            w += 1;
+                        }
+                        in_word = !ws;
+                    }
+                }
+            }
+            total_l += l;
+            total_w += w;
+            total_c += c;
+            self.push_wc_row(lines_flag, words_flag, bytes_flag, l, w, c, label);
+        }
+        if files.len() > 1 {
+            self.push_wc_row(
+                lines_flag, words_flag, bytes_flag, total_l, total_w, total_c, "total",
+            );
+        }
+        Ok(())
+    }
+
+    fn push_wc_row(
+        &mut self,
+        lf: bool,
+        wf: bool,
+        cf: bool,
+        l: u64,
+        w: u64,
+        c: u64,
+        label: &str,
+    ) {
+        let mut cols = Vec::with_capacity(4);
+        if lf {
+            cols.push(l.to_string());
+        }
+        if wf {
+            cols.push(w.to_string());
+        }
+        if cf {
+            cols.push(c.to_string());
+        }
+        cols.push(label.to_owned());
+        self.output.push(cols.join("\t").as_bytes());
+        self.output.push(b"\n");
+    }
+
     fn list(&mut self, name: &str, args: &[String], cwd: &Path) -> io::Result<()> {
         let mut all = name == "la";
         let mut almost = false;
@@ -328,6 +429,43 @@ impl Direct {
             "pwd" if args.is_empty() => self.output.push(slash(cwd).as_bytes()),
             "true" if args.is_empty() => {}
             "false" if args.is_empty() => return Ok(1),
+            "echo" => {
+                let (no_nl, items) = if args.first().is_some_and(|a| a == "-n") {
+                    (true, &args[1..])
+                } else {
+                    (false, args)
+                };
+                for (i, part) in items.iter().enumerate() {
+                    if i > 0 {
+                        self.output.push(b" ");
+                    }
+                    self.output.push(part.as_bytes());
+                }
+                if !no_nl {
+                    self.output.push(b"\n");
+                }
+            }
+            "wc" => self.wc(args, cwd)?,
+            "which" => {
+                if args.is_empty() {
+                    return Err(invalid("Provide at least one command name for which."));
+                }
+                let mut code = 0i64;
+                let sys_path = env::var_os("PATH");
+                for target in args {
+                    self.check()?;
+                    match which::which_in(target, sys_path.clone(), cwd) {
+                        Ok(found) => {
+                            self.output.push(slash(&found).as_bytes());
+                            self.output.push(b"\n");
+                        }
+                        Err(_) => {
+                            code = 1;
+                        }
+                    }
+                }
+                return Ok(code);
+            }
             "cat" | "head" | "tail" => {
                 let mut files = args;
                 let (count, from) = if name == "cat" {
@@ -378,7 +516,7 @@ impl Direct {
             }
             _ => {
                 return Err(invalid(
-                    "Direct commands: ls, la, ll, pwd, cat, head, tail, true, false. Use Bash, PowerShell, or argv for other commands.",
+                    "Direct commands: ls, la, ll, pwd, cat, head, tail, echo, wc, which, true, false. Use Bash, PowerShell, or argv for other commands.",
                 ));
             }
         }

@@ -1,4 +1,4 @@
-//! Optional content cache for grep, enabled with `TERM_SEARCH_CACHE_MB` (off by default).
+//! Content cache for grep, sized by `TERM_SEARCH_CACHE_MB` (128 MB by default; 0 disables it).
 //!
 //! Opening a file is the expensive part of a search on Windows: every open passes through the
 //! antivirus and other file-system filters. The directory walk already holds each file's size and
@@ -78,7 +78,7 @@ static CACHE: LazyLock<Cache> = LazyLock::new(|| Cache {
     shards: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
     hasher: RandomState::new(),
     total: AtomicUsize::new(0),
-    cap: crate::env_number("TERM_SEARCH_CACHE_MB", 0, 16_384) << 20,
+    cap: crate::env_number("TERM_SEARCH_CACHE_MB", 128, 16_384) << 20,
     generation: AtomicU64::new(0),
     full: AtomicU64::new(u64::MAX),
     evicting: Mutex::new(()),

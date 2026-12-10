@@ -17,9 +17,9 @@
 
 ## direct 模式
 
-　　direct 模式支持 `ls`、`la`、`ll`、`pwd`、`cat`、`head`、`tail`、`true` 和 `false`。参数可以用单引号或双引号括起来，但不做任何 shell 展开，遇到管道、通配符、`$`、`~` 这类写法会直接报错，提示改用 Bash 或 PowerShell。它不会改变主 shell 的工作目录。
+　　direct 模式支持 `ls`、`la`、`ll`、`pwd`、`cat`、`head`、`tail`、`echo`、`wc`、`which`、`true` 和 `false`。参数可以用单引号或双引号括起来，但不做任何 shell 展开，遇到管道、通配符、`$`、`~` 这类写法会直接报错，提示改用 Bash 或 PowerShell。它不会改变主 shell 的工作目录。
 
-　　`ls` 支持 `-a`、`-A`、`-l`、`-1` 和 `-d`，每个条目占一行，长格式依次给出类型、字节数和名字。`la` 等于 `ls -a`，`ll` 等于 `ls -l`。`head` 和 `tail` 接受 `-n N`、`-nN` 和 `-N` 三种写法，`tail -n +N` 从第 N 行开始输出到文件末尾。读文件的命令只接受普通文件。
+　　`ls` 支持 `-a`、`-A`、`-l`、`-1` 和 `-d`，每个条目占一行，长格式依次给出类型、字节数和名字。`la` 等于 `ls -a`，`ll` 等于 `ls -l`。`head` 和 `tail` 接受 `-n N`、`-nN` 和 `-N` 三种写法，`tail -n +N` 从第 N 行开始输出到文件末尾。`echo` 支持 `-n`；`wc` 支持 `-l`、`-w` 和 `-c`；`which` 在进程内按当前 `PATH` 查找可执行文件。读文件的命令只接受普通文件。
 
 　　路径按本机格式解析。在 Windows 上，Git Bash 风格的 `/c/Users/...` 会转换成 `C:/Users/...`。`/tmp`、`/usr/bin` 这类路径只在 Git Bash 里有意义，当成 Windows 路径会指向当前盘符下另一个目录，所以 direct 模式会拒绝它们并提示改用 Bash，而不是悄悄读错地方。
 

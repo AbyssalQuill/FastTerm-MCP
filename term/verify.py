@@ -229,6 +229,10 @@ def verify_run_extensions(client, root):
 
     assert "spaced file.txt" in direct("ls") and ".two.py" not in direct("ls")
     assert ".two.py" in direct("la") and "\t.two.py" in direct("ls -la")
+    assert direct("echo 'hello direct'").startswith("hello direct\n[exit 0")
+    assert direct("echo -n compact").startswith("compact\n[exit 0")
+    assert direct('wc -l "spaced file.txt"').startswith('2\tspaced file.txt\n[exit 0')
+    assert "/git" in direct("which git").lower()
     assert direct('cat "spaced file.txt"').startswith("first\n雨季\nlast\n")
     assert direct("head -n 2 'spaced file.txt'").startswith("first\n雨季\n[exit")
     assert direct("tail -n 2 'spaced file.txt'").startswith("雨季\nlast\n[exit")

@@ -455,9 +455,278 @@ fn find_git_subcommand<'a>(args: &'a [Token<'a>]) -> Option<&'a str> {
     None
 }
 
+/// Quote-aware check for whether a Bash command is strictly stateless and safe
+/// to recycle a pooled worker shell after execution (No Guess whitelist).
+pub(crate) fn is_bash_stateless(command: &str) -> bool {
+    let trimmed = command.trim();
+    if trimmed.is_empty()
+        || command.contains('\n')
+        || command.contains('\r')
+        || command.contains('\0')
+    {
+        return false;
+    }
+    let Some(segments) = split_chain_recycle(command) else {
+        return false;
+    };
+    for seg in segments {
+        let tokens = tokenize_spans(seg);
+        if tokens.is_empty() {
+            continue;
+        }
+        // Reject any leading env assignment (`FOO=1 cmd` or bare `FOO=1`)
+        if is_env_assign(tokens[0].raw) {
+            return false;
+        }
+        let cmd = tokens[0].raw;
+        // Reject dynamic command names, expansions, quotes, or explicit paths
+        if cmd.contains('$')
+            || cmd.contains('\'')
+            || cmd.contains('"')
+            || cmd.contains('\\')
+            || cmd.contains('/')
+            || cmd.contains('=')
+        {
+            return false;
+        }
+        // Strict whitelist of pure/external commands that cannot mutate parent shell state
+        let allowed = matches!(
+            cmd,
+            "printf"
+                | "echo"
+                | "true"
+                | "false"
+                | "test"
+                | "["
+                | "pwd"
+                | "ls"
+                | "cat"
+                | "head"
+                | "tail"
+                | "wc"
+                | "cut"
+                | "sort"
+                | "uniq"
+                | "tr"
+                | "grep"
+                | "egrep"
+                | "fgrep"
+                | "rg"
+                | "sed"
+                | "awk"
+                | "find"
+                | "stat"
+                | "file"
+                | "diff"
+                | "cmp"
+                | "comm"
+                | "tee"
+                | "xargs"
+                | "basename"
+                | "dirname"
+                | "realpath"
+                | "readlink"
+                | "which"
+                | "env"
+                | "printenv"
+                | "id"
+                | "whoami"
+                | "uname"
+                | "date"
+                | "sleep"
+                | "seq"
+                | "yes"
+                | "od"
+                | "hexdump"
+                | "xxd"
+                | "base64"
+                | "sha256sum"
+                | "sha1sum"
+                | "sha512sum"
+                | "md5sum"
+                | "cksum"
+                | "b2sum"
+                | "git"
+                | "gh"
+                | "cargo"
+                | "rustc"
+                | "rustup"
+                | "python"
+                | "python3"
+                | "py"
+                | "node"
+                | "npm"
+                | "npx"
+                | "pnpm"
+                | "yarn"
+                | "bun"
+                | "bunx"
+                | "deno"
+                | "go"
+                | "java"
+                | "javac"
+                | "mvn"
+                | "gradle"
+                | "dotnet"
+                | "cmake"
+                | "ninja"
+                | "make"
+                | "gcc"
+                | "g++"
+                | "clang"
+                | "clang++"
+                | "pytest"
+                | "ruff"
+                | "mypy"
+                | "tsc"
+                | "eslint"
+                | "prettier"
+                | "vitest"
+                | "jest"
+                | "playwright"
+                | "docker"
+                | "kubectl"
+                | "curl"
+                | "wget"
+                | "tar"
+                | "gzip"
+                | "unzip"
+                | "zip"
+                | "rtk"
+                | "jq"
+                | "yq"
+                | "tree"
+                | "du"
+                | "df"
+                | "ps"
+                | "mkdir"
+                | "touch"
+                | "cp"
+                | "mv"
+                | "rm"
+                | "ln"
+                | "chmod"
+        );
+        if !allowed {
+            return false;
+        }
+        // `printf -v VAR ...` assigns to a shell variable in Bash!
+        if cmd == "printf"
+            && tokens[1..]
+                .iter()
+                .any(|t| t.raw == "-v" || t.raw.starts_with("-v"))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Like `split_chain`, but also allows benign stderr/devnull redirects (`2>&1`, `>/dev/null`, `2>/dev/null`, `</dev/null`)
+/// while rejecting all command substitutions, subshells, brace groups, background `&`, and arbitrary redirects.
+fn split_chain_recycle(src: &str) -> Option<Vec<&str>> {
+    let bytes = src.as_bytes();
+    let mut res = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' && q == b'"' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+
+        match b {
+            b'\'' | b'"' => {
+                quote = Some(b);
+                i += 1;
+            }
+            b'\\' => {
+                i += if i + 1 < bytes.len() { 2 } else { 1 };
+            }
+            b'`' | b'(' | b')' | b'{' | b'}' => return None,
+            b'$' if bytes.get(i + 1) == Some(&b'(') => return None,
+            b'<' | b'>' => {
+                // Allow only exact safe patterns: `2>&1`, `>/dev/null`, `1>/dev/null`, `2>/dev/null`, `</dev/null`
+                let tail = &src[i..];
+                if tail.starts_with(">&1") && i > 0 && bytes[i - 1] == b'2' {
+                    i += 3;
+                } else if tail.starts_with(">/dev/null") || tail.starts_with("</dev/null") {
+                    i += 10;
+                } else if tail.starts_with("> /dev/null") || tail.starts_with("< /dev/null") {
+                    i += 11;
+                } else {
+                    return None;
+                }
+            }
+            b'&' => {
+                if bytes.get(i + 1) == Some(&b'&') {
+                    res.push(&src[start..i]);
+                    i += 2;
+                    start = i;
+                } else {
+                    return None;
+                }
+            }
+            b'|' => {
+                if bytes.get(i + 1) == Some(&b'|') {
+                    res.push(&src[start..i]);
+                    i += 2;
+                    start = i;
+                } else {
+                    res.push(&src[start..i]);
+                    i += 1;
+                    start = i;
+                }
+            }
+            b';' => {
+                res.push(&src[start..i]);
+                i += 1;
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+
+    if quote.is_some() {
+        return None;
+    }
+    res.push(&src[start..]);
+    Some(res)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::rewrite_command;
+    use super::{is_bash_stateless, rewrite_command};
+
+    #[test]
+    fn bash_stateless_whitelist_blocks_state_leaks() {
+        assert!(is_bash_stateless("printf 'task_001\\n'"));
+        assert!(is_bash_stateless("sha256sum payload.bin"));
+        assert!(is_bash_stateless("test -z \"$FT_BATCH\" && printf clean"));
+        assert!(is_bash_stateless("git status -s 2>&1"));
+        assert!(!is_bash_stateless("export FOO=1"));
+        assert!(!is_bash_stateless("FOO=1 printf ok"));
+        assert!(!is_bash_stateless("set -e"));
+        assert!(!is_bash_stateless("set -o pipefail"));
+        assert!(!is_bash_stateless("read X <<< 1"));
+        assert!(!is_bash_stateless("pushd /tmp"));
+        assert!(!is_bash_stateless("eval \"export A=1\""));
+        assert!(!is_bash_stateless("printf -v LEAK '%s' bad"));
+        assert!(!is_bash_stateless("cd /tmp && ls"));
+        assert!(!is_bash_stateless("source ./env.sh"));
+        assert!(!is_bash_stateless(". ./env.sh"));
+        assert!(!is_bash_stateless("echo $(export A=1)"));
+    }
 
     #[test]
     fn rewrites_supported_subcommands_and_chains() {

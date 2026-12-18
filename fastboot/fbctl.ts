@@ -13,7 +13,9 @@ import { join, dirname } from "node:path";
 import { homedir } from "node:os";
 
 const here = dirname(new URL(import.meta.url).pathname.replace(/^\/(\w:)/, "$1")).replace(/\\/g, "/");
+const ROOT = dirname(here);
 export const FB = `${here}/fastboot.ts`;
+export const NATIVE_BIN = `${ROOT}/term/bin/fastterm.exe`;
 export const CACHE = `${here}/cache`;
 const BUN = process.execPath.replace(/\\/g, "/");
 const HOME = process.env.FASTTERM_HOME ?? process.env.USERPROFILE ?? homedir();
@@ -22,7 +24,10 @@ export const CODEX_TOML = join(HOME, ".codex", "config.toml");
 type Client = "claude" | "codex";
 type Server = { command?: string; args?: string[]; env?: Record<string, string>; url?: string; type?: string };
 
-const isWrapped = (s: Server) => (s.args?.[0] ?? "").replace(/\\/g, "/").endsWith("/fastboot.ts");
+const isWrapped = (s: Server) => {
+  const first = (s.args?.[0] ?? "").replace(/\\/g, "/");
+  return first === "--fastboot" || first.endsWith("/fastboot.ts");
+};
 const stamp = () => new Date().toISOString().replace(/[:.]/g, "-");
 function backup(f: string) { if (existsSync(f)) copyFileSync(f, `${f}.fbctl-bak-${stamp()}`); }
 
@@ -79,7 +84,10 @@ function editCodex(name: string, next: (s: Server) => { command: string; args: s
 }
 
 // ---------------------------------------------------------------- wrap / unwrap
-const wrapped = (client: Client, name: string, s: Server) => ({ command: BUN, args: [FB, "--name", `${client}-${name}`, "--", s.command!, ...(s.args ?? [])] });
+const wrapped = (client: Client, name: string, s: Server) =>
+  existsSync(NATIVE_BIN)
+    ? { command: NATIVE_BIN, args: ["--fastboot", "--name", `${client}-${name}`, "--cache-dir", CACHE, "--", s.command!, ...(s.args ?? [])] }
+    : { command: BUN, args: [FB, "--name", `${client}-${name}`, "--", s.command!, ...(s.args ?? [])] };
 const unwrapped = (s: Server) => { const a = s.args ?? []; const i = a.indexOf("--"); return { command: a[i + 1], args: a.slice(i + 2) }; };
 
 export function wrap(client: Client, name: string): string {

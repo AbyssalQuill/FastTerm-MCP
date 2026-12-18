@@ -1,6 +1,7 @@
 """Check the five MCP tools and benchmark the release server over local stdio."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -195,9 +196,9 @@ def verify(command):
         assert "git version" in call("run", raw=False, command="git --version")
         verify_run_extensions(client, root)
         print("Compatibility passed: all five tools, shell state, direct and background jobs, UTF-8, batch isolation, timeout cleanup, search filters, and pagination.", flush=True)
-    for size in (None, "64"):
+    for size in ("0", None, "64"):
         verify_cache(command, size)
-    print("Content cache passed, off (default) and on: every change shows up on the next search.", flush=True)
+    print("Content cache & directory snapshots passed (off, default 256 MB, and 64 MB): every change shows up immediately on the next search.", flush=True)
 
 
 def queued(client, **options):
@@ -232,6 +233,15 @@ def verify_run_extensions(client, root):
     assert direct("echo 'hello direct'").startswith("hello direct\n[exit 0")
     assert direct("echo -n compact").startswith("compact\n[exit 0")
     assert direct('wc -l "spaced file.txt"').startswith('2\tspaced file.txt\n[exit 0')
+    h_spaced = hashlib.sha256((root / "spaced file.txt").read_bytes()).hexdigest()
+    h_large = hashlib.sha256((root / "large file.txt").read_bytes()).hexdigest()
+    assert direct('sha256sum "spaced file.txt"').startswith(f"{h_spaced}  spaced file.txt\n[exit 0")
+    assert direct('sha256sum -b "spaced file.txt"').startswith(f"{h_spaced}  spaced file.txt\n[exit 0")
+    assert direct('sha256sum "spaced file.txt" "large file.txt"').startswith(
+        f"{h_spaced}  spaced file.txt\n{h_large}  large file.txt\n[exit 0"
+    )
+    assert "Unsupported sha256sum option" in direct('sha256sum -z "spaced file.txt"', error=True)
+    assert "expected a regular file" in direct("sha256sum src", error=True)
     assert "/git" in direct("which git").lower()
     assert direct('cat "spaced file.txt"').startswith("first\n雨季\nlast\n")
     assert direct("head -n 2 'spaced file.txt'").startswith("first\n雨季\n[exit")
@@ -266,6 +276,24 @@ def verify_run_extensions(client, root):
     ])
     assert not error and all(word in body for word in ("雨季", "\nbash\n[exit", "\nargv\n[exit")), body
 
+    # commands with chain: true run sequentially in order and short-circuit on the first failure.
+    _, body, error = client.tool("run", cwd=str(root), raw=True, chain=True, commands=[
+        {"argv": [sys.executable, "-c", "from pathlib import Path; Path('chain.txt').write_text('step1\\n', encoding='utf-8'); print('c1')"]},
+        {"argv": [sys.executable, "-c", "from pathlib import Path; p = Path('chain.txt'); assert p.read_text(encoding='utf-8') == 'step1\\n'; p.write_text('step1\\nstep2\\n', encoding='utf-8'); print('c2')"]},
+        {"shell": "direct", "command": "cat chain.txt"},
+    ])
+    assert not error and all(tok in body for tok in ("### [1]", "### [2]", "### [3]", "step1\nstep2\n[exit 0")), body
+    _, body, error = client.tool("run", cwd=str(root), raw=True, chain=True, commands=[
+        {"shell": "direct", "command": "echo chain_ok"},
+        {"argv": [sys.executable, "-c", "raise SystemExit(5)"]},
+        {"argv": [sys.executable, "-c", "from pathlib import Path; Path('chain-should-not-run').touch()"]},
+        {"shell": "direct", "command": "echo chain_never"},
+    ])
+    assert error and "### [1]" in body and "### [2]" in body and "[exit 5" in body, body
+    assert "### [3]" not in body and "### [4]" not in body and "chain_never" not in body, body
+    assert "[chain stopped after step 2 failed; 2 skipped]" in body, body
+    assert not (root / "chain-should-not-run").exists(), "chain did not short-circuit on failure"
+
     # A background shell job runs in its own shell: the persistent shell answers while it is
     # still running, and neither its cd and exports nor its timeout reach the persistent shell.
     _, body, error = client.tool("run", shell="bash", raw=True, command=f"cd {shlex.quote(str(root))}; export FT_KEEP=kept")
@@ -292,6 +320,39 @@ def verify_run_extensions(client, root):
     _, job = queued(client, argv=[sys.executable, "-c", "raise SystemExit(7)"])
     body, error = completed(client, job)
     assert error and "[exit 7" in body, body
+
+    # cancel_job_id terminates pending background jobs and their entire process tree without leaked files.
+    _, cancel_bash = queued(
+        client,
+        shell="bash",
+        raw=True,
+        cwd=str(root),
+        command="(sleep 0.6; printf 'leaked' > cancel-leak-bash) & wait",
+    )
+    _, cancel_native = queued(
+        client,
+        cwd=str(root),
+        argv=[
+            sys.executable,
+            "-c",
+            "import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',"
+            "'import time; from pathlib import Path; time.sleep(0.6); Path(\"cancel-leak-native\").touch()']); time.sleep(2)",
+        ],
+    )
+    sleep(0.12)
+    _, body, error = client.tool("run", cancel_job_id=cancel_bash)
+    assert not error and body == f"[job {cancel_bash} · cancelled]", body
+    _, body, error = client.tool("run", job_id=cancel_bash)
+    assert error and body == f"[job {cancel_bash} · cancelled]", body
+    _, body, error = client.tool("run", cancel_job_id=cancel_bash)
+    assert not error and body == f"[job {cancel_bash} · already finished]", body
+    _, body, error = client.tool("run", cancel_job_id=cancel_native)
+    assert not error and body == f"[job {cancel_native} · cancelled]", body
+    _, body, error = client.tool("run", cancel_job_id=999_999)
+    assert error and "Unknown or expired job" in body, body
+    sleep(0.75)
+    assert not (root / "cancel-leak-bash").exists(), "cancelled bash job leaked child file"
+    assert not (root / "cancel-leak-native").exists(), "cancelled native job leaked child file"
 
 
 def verify_cache(command, size):
@@ -337,6 +398,58 @@ def verify_cache(command, size):
         assert "b.bin" not in cached("fastterm_cache_new") and "b.bin" not in cached("fastterm_cache_new")
         cached_file.unlink()
         assert "No matches" in cached("fastterm_cache_new")
+
+        # Zero-sleep directory rename invalidation across grep, glob, and tree snapshots.
+        dir_old = cache_dir / "dir_old"
+        dir_old.mkdir()
+        mod = dir_old / "mod.py"
+        mod.write_text("fastterm_rename_token\n", encoding="utf-8")
+        os.utime(mod, (settled, settled))
+        for _ in range(2):
+            assert "dir_old/mod.py" in cached("fastterm_rename_token")
+            assert "dir_old/mod.py" in call("glob", pattern="**/*.py", path=temp)
+            assert "dir_old/ (1)" in call("tree", path=temp, depth=2)
+        dir_new = cache_dir / "dir_new"
+        dir_old.rename(dir_new)
+        grep_after = cached("fastterm_rename_token")
+        glob_after = call("glob", pattern="**/*.py", path=temp)
+        tree_after = call("tree", path=temp, depth=2)
+        assert "dir_new/mod.py" in grep_after and "dir_old" not in grep_after, (size, grep_after)
+        assert "dir_new/mod.py" in glob_after and "dir_old" not in glob_after, (size, glob_after)
+        assert "dir_new/ (1)" in tree_after and "dir_old/" not in tree_after, (size, tree_after)
+
+        # Zero-sleep .gitignore modification invalidation across grep, glob, and tree snapshots.
+        (cache_dir / ".git").mkdir()
+        (cache_dir / ".git" / "HEAD").write_text("ref: refs/heads/test\n", encoding="ascii")
+        gitignore = cache_dir / ".gitignore"
+        gitignore.write_text("secret.py\n", encoding="ascii")
+        secret = cache_dir / "secret.py"
+        visible = cache_dir / "visible.py"
+        secret.write_text("fastterm_gitignore_token\n", encoding="utf-8")
+        visible.write_text("fastterm_gitignore_token\n", encoding="utf-8")
+        os.utime(secret, (settled, settled))
+        os.utime(visible, (settled, settled))
+        for _ in range(2):
+            body = cached("fastterm_gitignore_token")
+            assert "visible.py" in body and "secret.py" not in body, (size, body)
+            body = call("glob", pattern="*.py", path=temp)
+            assert "visible.py" in body and "secret.py" not in body, (size, body)
+            body = call("tree", path=temp, depth=2)
+            assert "visible.py" in body and "secret.py" not in body, (size, body)
+        gitignore.write_text("", encoding="ascii")
+        grep_unignored = cached("fastterm_gitignore_token")
+        glob_unignored = call("glob", pattern="*.py", path=temp)
+        tree_unignored = call("tree", path=temp, depth=2)
+        assert "secret.py" in grep_unignored and "visible.py" in grep_unignored, (size, grep_unignored)
+        assert "secret.py" in glob_unignored and "visible.py" in glob_unignored, (size, glob_unignored)
+        assert "secret.py" in tree_unignored and "visible.py" in tree_unignored, (size, tree_unignored)
+        gitignore.write_text("visible.py\n", encoding="ascii")
+        grep_swapped = cached("fastterm_gitignore_token")
+        glob_swapped = call("glob", pattern="*.py", path=temp)
+        tree_swapped = call("tree", path=temp, depth=2)
+        assert "secret.py" in grep_swapped and "visible.py" not in grep_swapped, (size, grep_swapped)
+        assert "secret.py" in glob_swapped and "visible.py" not in glob_swapped, (size, glob_swapped)
+        assert "secret.py" in tree_swapped and "visible.py" not in tree_swapped, (size, tree_swapped)
 
 
 def report(name, samples):

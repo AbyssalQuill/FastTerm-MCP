@@ -87,10 +87,17 @@ impl IoPool {
         if state.threads < self.max_threads {
             state.threads += 1;
             drop(state);
-            thread::Builder::new()
+            if thread::Builder::new()
                 .name("ft-io".into())
                 .spawn(move || self.worker_loop())
-                .ok();
+                .is_err()
+            {
+                let mut state = self.state.lock().unwrap();
+                state.threads = state.threads.saturating_sub(1);
+                if state.threads == 0 {
+                    let _ = state.queue.pop_back();
+                }
+            }
             return Ok(());
         }
         self.wake.notify_one();
@@ -131,7 +138,8 @@ pub(crate) fn spawn_io<F: FnOnce() + Send + 'static>(job: F) -> std::result::Res
     IO_POOL.spawn(job)
 }
 
-/// Deadlock-free bounded work-stealing batch execution on IoPool (never touches Rayon ComputePool).
+/// Deadlock-free bounded work-stealing batch execution using scoped threads
+/// (never re-enters IoPool, never uses unsafe raw pointers, and propagates panics safely).
 pub(crate) fn run_io_batch<T, R, F>(items: &[T], max_workers: usize, f: F) -> Vec<R>
 where
     T: Sync,
@@ -146,58 +154,47 @@ where
         return items.iter().enumerate().map(|(i, item)| f(i, item)).collect();
     }
     let workers = n.min(max_workers);
-    let next = Arc::new(AtomicUsize::new(0));
-    let slots: Arc<Vec<Mutex<Option<R>>>> =
-        Arc::new((0..n).map(|_| Mutex::new(None)).collect());
-    let done = Arc::new((Mutex::new(0usize), Condvar::new()));
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<R>>> = (0..n).map(|_| Mutex::new(None)).collect();
+    let f_ref = &f;
+    let next_ref = &next;
+    let slots_ref = &slots;
 
-    // Safety: we wait until all spawned helpers finish (tracked by `done`) before returning,
-    // so references to `items` and `f` remain valid for the entire lifetime of every helper.
-    let items_ptr = items.as_ptr() as usize;
-    let f_ptr = (&f as *const F) as usize;
-    let mut spawned = 0usize;
-    for _ in 1..workers {
-        let next = next.clone();
-        let slots = slots.clone();
-        let done = done.clone();
-        if IO_POOL.spawn(move || {
-            let items = unsafe { std::slice::from_raw_parts(items_ptr as *const T, n) };
-            let f = unsafe { &*(f_ptr as *const F) };
-            loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                if i >= n {
-                    break;
-                }
-                let r = f(i, &items[i]);
-                *slots[i].lock().unwrap() = Some(r);
+    thread::scope(|s| {
+        let mut handles = Vec::with_capacity(workers.saturating_sub(1));
+        for _ in 1..workers {
+            let h = thread::Builder::new()
+                .name("ft-batch".into())
+                .spawn_scoped(s, move || loop {
+                    let i = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if i >= n {
+                        break;
+                    }
+                    let r = f_ref(i, &items[i]);
+                    *slots_ref[i].lock().unwrap() = Some(r);
+                });
+            if let Ok(handle) = h {
+                handles.push(handle);
             }
-            let (lock, cv) = &*done;
-            let mut finished = lock.lock().unwrap();
-            *finished += 1;
-            cv.notify_one();
-        }).is_ok() {
-            spawned += 1;
         }
-    }
-    // Current thread always participates so execution is deadlock-free even if IoPool is saturated.
-    loop {
-        let i = next.fetch_add(1, Ordering::Relaxed);
-        if i >= n {
-            break;
+        loop {
+            let i = next_ref.fetch_add(1, Ordering::Relaxed);
+            if i >= n {
+                break;
+            }
+            let r = f_ref(i, &items[i]);
+            *slots_ref[i].lock().unwrap() = Some(r);
         }
-        let r = f(i, &items[i]);
-        *slots[i].lock().unwrap() = Some(r);
-    }
-    if spawned > 0 {
-        let (lock, cv) = &*done;
-        let mut finished = lock.lock().unwrap();
-        while *finished < spawned {
-            finished = cv.wait(finished).unwrap();
+        for handle in handles {
+            if let Err(payload) = handle.join() {
+                std::panic::resume_unwind(payload);
+            }
         }
-    }
+    });
+
     slots
-        .iter()
-        .map(|slot| slot.lock().unwrap().take().unwrap())
+        .into_iter()
+        .map(|slot| slot.into_inner().unwrap().unwrap())
         .collect()
 }
 

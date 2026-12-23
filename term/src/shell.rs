@@ -1241,7 +1241,7 @@ impl Pool {
             return;
         }
         let interval = (self.idle_ttl / 2).clamp(Duration::from_secs(1), Duration::from_secs(15));
-        thread::Builder::new()
+        if thread::Builder::new()
             .name("ft-pool-reaper".into())
             .spawn(move || {
                 loop {
@@ -1252,7 +1252,10 @@ impl Pool {
                 }
                 self.reaper_running.store(false, Ordering::Release);
             })
-            .ok();
+            .is_err()
+        {
+            self.reaper_running.store(false, Ordering::Release);
+        }
     }
 
     fn take(&'static self) -> Result<Session> {
@@ -1500,6 +1503,19 @@ enum NativeDone {
     Status(io::Result<ExitStatus>),
 }
 
+struct UnregisterGuard<'a> {
+    cancel: Option<&'a CancelHandle>,
+    job: &'a SharedJob,
+}
+
+impl Drop for UnregisterGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(c) = self.cancel {
+            c.unregister(self.job);
+        }
+    }
+}
+
 /// Zero-allocation pipe capture: reader thread writes directly into `Output` without per-chunk Vec/mpsc copies.
 fn run_native(
     cwd: &Path,
@@ -1518,8 +1534,14 @@ fn run_native(
     if let Some(c) = cancel
         && !c.register(&shared_job)
     {
+        drop(shared_job.lock().unwrap().take());
+        let _ = child.wait();
         return Err("Job cancelled.".into());
     }
+    let _unregister = UnregisterGuard {
+        cancel,
+        job: &shared_job,
+    };
     let (tx, events) = mpsc::sync_channel::<NativeDone>(2);
     let tx_out = tx.clone();
     thread::spawn(move || {
@@ -1573,9 +1595,6 @@ fn run_native(
             break;
         }
     }
-    if let Some(c) = cancel {
-        c.unregister(&shared_job);
-    }
     Ok(RunResult {
         output: output.map_or_else(String::new, Output::finish),
         code,
@@ -1622,6 +1641,10 @@ pub(crate) fn run_isolated(
         pool.prepare(0);
         return Err("Job cancelled.".into());
     }
+    let _unregister = UnregisterGuard {
+        cancel,
+        job: &shared_job,
+    };
     let effective = condensed.as_deref().unwrap_or(cmd);
     let result = session.run(
         effective,
@@ -1629,9 +1652,7 @@ pub(crate) fn run_isolated(
         timeout(args),
         MAX_OUT.saturating_sub(100),
     )?;
-    if let Some(c) = cancel {
-        c.unregister(&shared_job);
-    }
+    drop(_unregister);
     if !result.timed_out
         && result.code.is_some()
         && !cancel.is_some_and(CancelHandle::is_cancelled)
@@ -1722,10 +1743,12 @@ pub(crate) fn run_batch(
                 drop(session);
                 return Err("Job cancelled.".into());
             }
+            let _unregister = UnregisterGuard {
+                cancel,
+                job: &shared_job,
+            };
             let result = session.run(effective, Some(directory), timeout(args), limit)?;
-            if let Some(c) = cancel {
-                c.unregister(&shared_job);
-            }
+            drop(_unregister);
             if !result.timed_out
                 && result.code.is_some()
                 && !cancel.is_some_and(CancelHandle::is_cancelled)

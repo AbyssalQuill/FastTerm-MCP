@@ -187,8 +187,10 @@ fn spawn_backend(
 
     #[cfg(unix)]
     {
+        use std::os::unix::process::CommandExt;
         let child = process::Command::new(cmd)
             .args(cmd_args)
+            .process_group(0)
             .stdin(process::Stdio::from(in_read))
             .stdout(process::Stdio::from(out_write))
             .stderr(process::Stdio::inherit())
@@ -241,6 +243,8 @@ pub fn run(args: &[String]) -> ! {
         ..ProxyState::default()
     }));
     let exit_notify = Arc::new((Mutex::new(false), Condvar::new()));
+    #[cfg(unix)]
+    let backend_pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
 
     let send_backend =
         |tb: &Mutex<Option<io::PipeWriter>>, st: &Mutex<ProxyState>, msg: Value| {
@@ -264,6 +268,8 @@ pub fn run(args: &[String]) -> ! {
     let b_client = to_client.clone();
     let b_backend = to_backend.clone();
     let b_exit = exit_notify.clone();
+    #[cfg(unix)]
+    let b_pid = backend_pid.clone();
     let b_name = name.clone();
     let b_cache_file = cache_file.clone();
     let cmd = rest[0].clone();
@@ -305,6 +311,8 @@ pub fn run(args: &[String]) -> ! {
                 process::exit(1);
             }
         };
+        #[cfg(unix)]
+        b_pid.store(backend_handle.child.id(), std::sync::atomic::Ordering::Release);
 
         // Install backend stdin and flush any messages that arrived during spawn.
         {
@@ -446,6 +454,8 @@ pub fn run(args: &[String]) -> ! {
         }
 
         let code = backend_handle.wait();
+        #[cfg(unix)]
+        b_pid.store(0, std::sync::atomic::Ordering::Release);
         let shutting_down = b_state.lock().unwrap().backend_dead;
         if !shutting_down {
             eprintln!("[fastboot:{b_name}] backend exited with {code}");
@@ -596,7 +606,16 @@ pub fn run(args: &[String]) -> ! {
     let (lock, cv) = &*exit_notify;
     let exited = lock.lock().unwrap();
     if !*exited {
-        let _ = cv.wait_timeout(exited, Duration::from_millis(500));
+        let (_guard, _) = cv.wait_timeout(exited, Duration::from_millis(500)).unwrap();
+        #[cfg(unix)]
+        if !*_guard {
+            let pid = backend_pid.load(std::sync::atomic::Ordering::Acquire);
+            if pid > 0 {
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
+                }
+            }
+        }
     }
     process::exit(0);
 }
